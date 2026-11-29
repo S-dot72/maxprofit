@@ -543,3 +543,26 @@ def test_paires_dit_pourquoi_une_epinglee_manque(tmp_path):
     assert "CADJPY_otc (rang 2/4) : FERMÉE au dernier relevé" in texte
     assert "NZDJPY_otc (rang 3/4) : coupée par le plafond" in texte
     assert "XXXYYY_otc (rang 4/4) : aucun relevé de payout" in texte
+
+
+def test_messages_du_broker_reserves_a_l_administrateur(db, monkeypatch):
+    """GET /messages : le recensement des messages du broker. Les exemples
+    peuvent porter des données du compte : jamais sans le secret."""
+    from maxprofit.hosting.health import build_app
+    from maxprofit.collect import observation_flux
+
+    monkeypatch.setenv("ADMIN_SECRET", "le-bon")
+
+    async def _appeler(secret):
+        entetes = {"X-Admin-Secret": secret} if secret else {}
+        async with TestClient(TestServer(build_app(db))) as client:
+            r = await client.get("/messages", headers=entetes)
+            return r.status, await r.json()
+
+    class Client:
+        updateStream = False
+    observation_flux.OBSERVATION.trame(Client(), '42["successauth",{"id":1}]')
+    assert asyncio.run(_appeler("le-mauvais"))[0] == 401
+    assert asyncio.run(_appeler(None))[0] == 401
+    statut, corps = asyncio.run(_appeler("le-bon"))
+    assert statut == 200 and any(m["nom"] == "successauth" for m in corps)

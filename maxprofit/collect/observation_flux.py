@@ -129,7 +129,7 @@ class ObservationFlux:
             with self._verrou:
                 if nom in self._evenements or len(self._evenements) < 200:
                     self._evenements[nom] = self._evenements.get(nom, 0) + 1
-                    self._exemples.setdefault(nom, texte[:300])
+                    self._exemples.setdefault(nom, texte[:1500])
                 self._annonce[socket] = nom
         except Exception as erreur:                      # noqa: BLE001
             self._desactiver(erreur)
@@ -142,7 +142,7 @@ class ObservationFlux:
                 cle = nom + " (charge)"
                 with self._verrou:
                     self._exemples.setdefault(
-                        cle, bytes(message[:300]).decode("utf-8", "replace"))
+                        cle, bytes(message[:1500]).decode("utf-8", "replace"))
         except Exception as erreur:                      # noqa: BLE001
             self._desactiver(erreur)
 

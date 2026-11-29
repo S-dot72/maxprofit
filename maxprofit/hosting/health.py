@@ -200,17 +200,9 @@ async def poster_session(request: web.Request) -> web.Response:
     naïve laisse fuir la longueur du préfixe correct, et le coût de faire
     autrement est nul.
     """
-    import hmac
-
-    secret = os.environ.get(ENV_SECRET_ADMIN, "").strip()
-    if not secret:
-        return web.json_response({"erreur": "route désactivée"}, status=404)
-
-    fourni = request.headers.get("X-Admin-Secret", "")
-    if not hmac.compare_digest(fourni, secret):
-        log.warning("POST /session refusé : secret invalide (depuis %s).",
-                    request.remote)
-        return web.json_response({"erreur": "non autorisé"}, status=401)
+    refus = _refus_admin(request)
+    if refus is not None:
+        return refus
 
     installer = request.app.get(INSTALLER)
     if installer is None:
@@ -229,6 +221,34 @@ async def poster_session(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "message": message})
 
 
+def _refus_admin(request: web.Request) -> web.Response | None:
+    """`None` si l'en-tête porte le bon secret, la réponse de refus sinon."""
+    import hmac
+
+    secret = os.environ.get(ENV_SECRET_ADMIN, "").strip()
+    if not secret:
+        return web.json_response({"erreur": "route désactivée"}, status=404)
+    fourni = request.headers.get("X-Admin-Secret", "")
+    if not hmac.compare_digest(fourni, secret):
+        log.warning("%s %s refusé : secret invalide (depuis %s).",
+                    request.method, request.path, request.remote)
+        return web.json_response({"erreur": "non autorisé"}, status=401)
+    return None
+
+
+async def messages_du_broker(request: web.Request) -> web.Response:
+    """Le recensement passif des messages du broker (nom, nombre, exemple),
+    réservé à l'administrateur : les exemples peuvent porter des données du
+    compte."""
+    refus = _refus_admin(request)
+    if refus is not None:
+        return refus
+    from maxprofit.collect.observation_flux import OBSERVATION
+    return web.json_response([
+        {"nom": n, "nombre": c, "exemple": ex}
+        for n, c, ex in OBSERVATION.evenements()])
+
+
 def build_app(db: Path, installer=None) -> web.Application:
     """Construit l'application, sans l'écouter. Séparé de `start_http_server`
     pour que les tests puissent interroger les vraies routes sans ouvrir de
@@ -245,6 +265,7 @@ def build_app(db: Path, installer=None) -> web.Application:
     app.router.add_get("/ping", ping)
     app.router.add_get("/", health_check)
     app.router.add_post("/session", poster_session)
+    app.router.add_get("/messages", messages_du_broker)
     return app
 
 
