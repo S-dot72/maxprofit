@@ -135,6 +135,12 @@ ECART_DEBIT_PAR_JOUR = 6.5
 #:
 #: Trois, et non un : un refus isolé arrive (un payout qui bouge entre la
 #: décision et le clic), et bannir sur un accident coûterait une paire saine.
+#: Heures UTC de décision où l'on ne trade pas. 02 h : 37,2 % de réussite
+#: sur 78 signaux (11/09 → 03/11), puis 37,5 % sur 80 signaux jamais vus
+#: (03/11 → 26/11) — la seule des 152 cases examinées le 28/11 qui perd sur
+#: les deux périodes. Elle retire 5 % des trades et un tiers des pertes.
+HEURES_EVITEES_UTC = frozenset({2})
+
 REFUS_AVANT_QUARANTAINE = 3
 
 #: Plafond de la quarantaine quand elle double. Vingt-quatre heures : au-delà
@@ -1265,6 +1271,9 @@ class CoursePlanDemo:
             bougies, signal.direction is Direction.CALL, signal.features)
         if self._contre_l_heure_en_cours(paire, signal, ctx):
             self.etat.noter("contre_heure")
+            return None
+        if int(ctx.get("heure_utc", -1)) in HEURES_EVITEES_UTC:
+            self.etat.noter("heure_evitee")
             return None
         if self._ecarte_par_une_lecon(paire, signal, ctx):
             self.etat.noter("lecon")

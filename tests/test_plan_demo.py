@@ -2553,11 +2553,15 @@ def test_on_n_entre_pas_CONTRE_une_heure_en_cours_qui_va_fortement_contre(
     assert seuil_contre_heure() == 2.5
 
 
-def test_entre_des_signaux_simultanes_la_MEILLEURE_paire_est_choisie(tmp_path):
+def test_entre_des_signaux_simultanes_la_MEILLEURE_paire_est_choisie(tmp_path, monkeypatch):
     """« Les paires en priorité par ordre gagné » : un seul ordre à la fois,
     donc quand plusieurs paires signalent au même passage, on prend celle
     qui gagne le plus sur le rejeu — tempérée, pour que trois gains sur trois
     ne passent pas devant 70 % sur cent."""
+    # Bougies datées de l'heure courante : à 02 h UTC, le filtre horaire
+    # les écarterait.
+    monkeypatch.setattr("maxprofit.live.plan_demo.HEURES_EVITEES_UTC",
+                        frozenset())
     from maxprofit.apprentissage.lecons import Apprentissage
 
     trois = ("A_otc", "B_otc", "C_otc")
@@ -2605,6 +2609,10 @@ def test_une_paire_dont_le_taux_estime_est_PERDANT_n_est_plus_jouee(tmp_path,
                                                                   monkeypatch):
     """« On perd sur les paires qu'on a l'habitude de perdre » : EURGBP_otc,
     2 gains sur 7, jouée quand elle signalait seule."""
+    # Bougies datées de l'heure courante : à 02 h UTC, le filtre horaire
+    # les écarterait.
+    monkeypatch.setattr("maxprofit.live.plan_demo.HEURES_EVITEES_UTC",
+                        frozenset())
     from maxprofit.apprentissage.lecons import Apprentissage
 
     deux = ("A_otc", "B_otc")

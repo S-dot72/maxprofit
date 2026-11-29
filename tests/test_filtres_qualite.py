@@ -83,3 +83,14 @@ def test_le_rejeu_juge_les_memes_filtres():
     assert q[2] == (EXCLUSION_B, EXCLUSION_HEURE)
     assert EXCLUSION_B[2] == TAILLE_BOUGIE_MAX
     assert EXCLUSION_HEURE[2] == MOUVEMENT_HEURE_MAX
+
+
+def test_la_course_ne_trade_pas_a_2_h_utc(course, monkeypatch):
+    """28/11 : 37,2 % puis 37,5 % sur deux périodes distinctes à 02 h UTC."""
+    ctx = {"heure_utc": 2.0}
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: dict(ctx))
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
+    assert course.etat.activite_depuis(48)["heure_evitee"] == 1
+    ctx["heure_utc"] = 3.0
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is not None
