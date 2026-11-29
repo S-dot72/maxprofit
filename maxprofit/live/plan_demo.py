@@ -1325,6 +1325,14 @@ class CoursePlanDemo:
                                 (signal.features or {}).get("niveau")))
         except Exception:                        # noqa: BLE001
             log.debug("Critères non mesurés", exc_info=True)
+        # Qui a la main à l'arrivée sur la zone (30/11) : MESURÉ et enregistré
+        # avec l'ordre, jamais exigé — voir `strategies/force_des_camps.py`.
+        try:
+            from maxprofit.strategies.force_des_camps import force_a_l_arrivee
+            ctx.update(force_a_l_arrivee(
+                bougies, signal.direction is Direction.CALL))
+        except Exception:                        # noqa: BLE001
+            log.debug("Force des camps non mesurée", exc_info=True)
         if self.criteres_exiges:
             refuse = criteres_refuses(self.criteres_exiges, ctx)
             if refuse:
