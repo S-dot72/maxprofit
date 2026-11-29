@@ -127,6 +127,23 @@ class MarketWriter:
             rows,
         )
 
+    def insert_sentiment(self, lignes: Sequence[tuple]) -> int:
+        """Minutes de sentiment closes (voir `collect/sentiment.py`). Une
+        minute réécrite après un redémarrage garde la version la plus fournie."""
+        if not lignes:
+            return 0
+        return _inserer_en_lot(
+            self.conn,
+            "INSERT INTO sentiment (pair, minute_sec, premier, dernier, mini, "
+            "maxi, moyenne, n)",
+            """ON CONFLICT(pair, minute_sec) DO UPDATE SET
+                   premier = excluded.premier, dernier = excluded.dernier,
+                   mini = excluded.mini, maxi = excluded.maxi,
+                   moyenne = excluded.moyenne, n = excluded.n
+               WHERE excluded.n > sentiment.n""",
+            list(lignes),
+        )
+
     def insert_ticks(self, ticks: Sequence[Tick]) -> int:
         """Une ligne par tick — la table `ticks` de la v1.
 

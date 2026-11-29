@@ -106,7 +106,8 @@ class ObservationFlux:
             return
         if not isinstance(message, (bytes, bytearray)):
             return
-        self._exemple_binaire(id(client), message)
+        if self._exemple_binaire(id(client), message):
+            return                # charge d'un autre message (chafor…) : pas des ticks
         try:
             # Le drapeau de la bibliothèque, tel qu'elle va le lire : armé par
             # la trame texte `451-["updateStream",…]` qui précède.
@@ -134,17 +135,29 @@ class ObservationFlux:
         except Exception as erreur:                      # noqa: BLE001
             self._desactiver(erreur)
 
-    def _exemple_binaire(self, socket: int, message) -> None:
-        """La charge binaire qui suit une annonce `451-["nom",…]`."""
+    def _exemple_binaire(self, socket: int, message) -> bool:
+        """La charge binaire qui suit une annonce `451-["nom",…]`. Rend vrai
+        si elle appartient à un AUTRE message que les ticks. Le sentiment
+        (`chafor`) part à l'accumulateur ; son erreur éventuelle ne coupe pas
+        l'observation des ticks."""
         try:
             nom = self._annonce.pop(socket, None)
-            if nom and nom != "updateStream":
-                cle = nom + " (charge)"
-                with self._verrou:
-                    self._exemples.setdefault(
-                        cle, bytes(message[:1500]).decode("utf-8", "replace"))
+            if not nom or nom == "updateStream":
+                return False
+            cle = nom + " (charge)"
+            with self._verrou:
+                self._exemples.setdefault(
+                    cle, bytes(message[:1500]).decode("utf-8", "replace"))
         except Exception as erreur:                      # noqa: BLE001
             self._desactiver(erreur)
+            return False
+        if nom == "chafor":
+            try:
+                from maxprofit.collect.sentiment import SENTIMENT
+                SENTIMENT.ajouter_lot(json.loads(bytes(message).decode("utf-8")))
+            except Exception:                            # noqa: BLE001
+                log.debug("Sentiment illisible", exc_info=True)
+        return True
 
     def evenements(self) -> list[tuple[str, int, str]]:
         """(nom, compte, exemple), les plus fréquents d'abord."""

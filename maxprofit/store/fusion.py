@@ -93,7 +93,7 @@ CLE_EXECUTIONS = ("campagne", "pair", "sens", "signal_ts_ms")
 #: `test_toute_table_de_la_base_est_soit_copiee_soit_exclue` empêche qu'une
 #: prochaine table soit oubliée de la même façon.
 ORDRE = ("operateurs", "executions", "plan_etat", "reglages",
-         "candles", "payouts", "tick_paths", "uptime")
+         "candles", "payouts", "tick_paths", "uptime", "sentiment")
 
 
 @dataclass

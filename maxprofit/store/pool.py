@@ -78,6 +78,7 @@ SERIES = (
     ("payouts", "ts_sec", "rien"),
     ("uptime", "ts_sec", "rien"),
     ("tick_paths", "minute_sec", "plus_grand"),
+    ("sentiment", "minute_sec", "maj"),
 )
 
 #: Petites tables recopiées entières, la plus récente l'emportant.

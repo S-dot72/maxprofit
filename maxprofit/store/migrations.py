@@ -420,6 +420,24 @@ def _v10_reglages(conn) -> None:
            )""")
 
 
+def _v11_sentiment(conn) -> None:
+    """Le sentiment des traders (`chafor`), agrégé par minute et par paire :
+    premier, dernier, plus bas, plus haut, moyenne des valeurs reçues (0 à
+    100), et leur nombre. Voir `collect/sentiment.py`."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sentiment (
+               pair       TEXT    NOT NULL,
+               minute_sec INTEGER NOT NULL,
+               premier    REAL    NOT NULL,
+               dernier    REAL    NOT NULL,
+               mini       REAL    NOT NULL,
+               maxi       REAL    NOT NULL,
+               moyenne    REAL    NOT NULL,
+               n          INTEGER NOT NULL,
+               PRIMARY KEY (pair, minute_sec)
+           )""")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "tables de marché", _v1_tables_de_marche),
     Migration(2, "état des connexions au broker", _v2_etat_broker),
@@ -433,6 +451,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(8, "ancre du solde broker", _v8_ancre_du_solde),
     Migration(9, "compteurs d'activité persistés", _v9_compteurs_d_activite),
     Migration(10, "réglages de l'utilisateur", _v10_reglages),
+    Migration(11, "sentiment des traders par minute", _v11_sentiment),
 )
 
 #: Version de schéma que ce code sait produire.

@@ -1350,6 +1350,14 @@ class PocketOptionSource:
         for rang, nom in enumerate(self._souscrites):
             if rang:
                 time.sleep(DELAI_ENTRE_ABONNEMENTS_SEC)
+            # Comme le navigateur (relevé le 29/11) : `subfor` juste avant
+            # `changeSymbol`. C'est lui qui fait pousser le sentiment des
+            # traders (`chafor`) pour la paire. Sans effet sur les ticks.
+            try:
+                self._client.api.send_websocket_request(
+                    "subfor", ["subfor", nom])
+            except Exception:                            # noqa: BLE001
+                log.debug("subfor %s non envoyé", nom, exc_info=True)
             self._client.change_symbol(nom, self.period_sec)
         # Contrôler APRÈS : si le socket est tombé pendant l'abonnement, mieux
         # vaut lever ici que se croire abonné et attendre des ticks qui ne

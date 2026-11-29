@@ -462,6 +462,7 @@ class Collector:
 
     def flush(self) -> None:
         n_t = self._ecrire_les_chemins()
+        self._ecrire_le_sentiment()
         n_c = self.store.upsert_candles(self.agg.drain_closed())
         # Valider explicitement : `libsql` tient une transaction implicite et
         # accumulerait sans fin sans jamais rien pousser vers Turso. En sqlite3
@@ -472,6 +473,18 @@ class Collector:
         if n_t or n_c:
             log.debug("flush: %d minute(s) de ticks, %d bougies", n_t, n_c)
         self._pause_base = 0
+
+    def _ecrire_le_sentiment(self) -> None:
+        """Les minutes de sentiment closes. Une panne ne coûte que le
+        sentiment, jamais les bougies : on journalise et on continue."""
+        from maxprofit.collect.sentiment import SENTIMENT
+        lignes = SENTIMENT.vider()
+        if not lignes:
+            return
+        try:
+            self.store.insert_sentiment(lignes)
+        except Exception:                                # noqa: BLE001
+            log.exception("Sentiment non écrit (%d minute(s))", len(lignes))
 
     def _ecrire_les_chemins(self) -> int:
         """Les minutes closes, encodées puis écrites. Zéro si on ne garde pas.
