@@ -271,3 +271,23 @@ def test_le_cout_par_message_reste_negligeable():
     for _ in range(5000):
         observation.trame(client, message)
     assert (time.perf_counter() - debut) / 5000 < 2e-4, "moins de 0,2 ms"
+
+
+def test_le_recensement_compte_chaque_type_de_message_sans_rien_changer():
+    """28/11 : chercher le sentiment des traders parmi les messages du
+    broker. Les textes sont recensés ; la charge binaire qui suit une
+    annonce garde un exemple ; les ticks restent comptés comme avant."""
+    from maxprofit.collect.observation_flux import ObservationFlux
+
+    class Client:
+        updateStream = False
+        updateClosedDeals = False
+    obs, cli = ObservationFlux(), Client()
+    obs.trame(cli, '42["successauth",{"id":1}]')
+    obs.trame(cli, '451-["tradersSentiment",{"_placeholder":true,"num":0}]')
+    obs.trame(cli, b'{"EURUSD_otc":{"up":63,"down":37}}')
+    obs.trame(cli, '42["successauth",{"id":2}]')
+    evts = {n: (c, ex) for n, c, ex in obs.evenements()}
+    assert evts["successauth"][0] == 2
+    assert evts["tradersSentiment"] == (1, '{"EURUSD_otc":{"up":63,"down":37}}')
+    assert obs.actif

@@ -42,6 +42,7 @@ La comparaison des niveaux 1 et 2 le montre, ou l'infirme.
 from __future__ import annotations
 
 import json
+import re
 import logging
 import threading
 import time
@@ -65,6 +66,10 @@ def _vide_messages() -> dict[str, int]:
     return {k: 0 for k in CLES_MESSAGES} | {"max_elements": 0}
 
 
+#: `42["nom",…]` ou `451-["nom",…]` : le nom d'un message Socket.IO.
+_NOM_EVENEMENT = re.compile(r'^\d+-?\[\s*"([^"]{1,60})"')
+
+
 class ObservationFlux:
     def __init__(self, horloge=time.time) -> None:
         self._horloge = horloge
@@ -82,14 +87,26 @@ class ObservationFlux:
         #: des ticks inchangés dans ses lots ?).
         self._derniers: dict[tuple[int, str], tuple] = {}
         self.exemple_malforme: str | None = None
+        #: Recensement de TOUS les types de messages du broker (28/11) : le
+        #: sentiment des traders passe-t-il sur ce socket ? Nom → compte, et
+        #: un exemple de la charge qui suit chaque nom, borné.
+        self._evenements: dict[str, int] = {}
+        self._exemples: dict[str, str] = {}
+        self._annonce: dict[int, str] = {}
 
     # --- ce que la collecte appelle -----------------------------------------
 
     def trame(self, client, message) -> None:
         """Un message reçu sur le socket de `client`, AVANT que l'écouteur de
         la bibliothèque ne le traite. N'en modifie rien, ne lève jamais."""
-        if not self.actif or not isinstance(message, (bytes, bytearray)):
+        if not self.actif:
             return
+        if isinstance(message, str):
+            self._recenser(id(client), message)
+            return
+        if not isinstance(message, (bytes, bytearray)):
+            return
+        self._exemple_binaire(id(client), message)
         try:
             # Le drapeau de la bibliothèque, tel qu'elle va le lire : armé par
             # la trame texte `451-["updateStream",…]` qui précède.
@@ -102,6 +119,40 @@ class ObservationFlux:
             self._compter(id(client), drapeau, liste)
         except Exception as erreur:                      # noqa: BLE001
             self._desactiver(erreur)
+
+    def _recenser(self, socket: int, texte: str) -> None:
+        try:
+            m = _NOM_EVENEMENT.match(texte)
+            if not m:
+                return
+            nom = m.group(1)
+            with self._verrou:
+                if nom in self._evenements or len(self._evenements) < 200:
+                    self._evenements[nom] = self._evenements.get(nom, 0) + 1
+                    self._exemples.setdefault(nom, texte[:300])
+                self._annonce[socket] = nom
+        except Exception as erreur:                      # noqa: BLE001
+            self._desactiver(erreur)
+
+    def _exemple_binaire(self, socket: int, message) -> None:
+        """La charge binaire qui suit une annonce `451-["nom",…]`."""
+        try:
+            nom = self._annonce.pop(socket, None)
+            if nom and nom != "updateStream":
+                cle = nom + " (charge)"
+                with self._verrou:
+                    self._exemples.setdefault(
+                        cle, bytes(message[:300]).decode("utf-8", "replace"))
+        except Exception as erreur:                      # noqa: BLE001
+            self._desactiver(erreur)
+
+    def evenements(self) -> list[tuple[str, int, str]]:
+        """(nom, compte, exemple), les plus fréquents d'abord."""
+        with self._verrou:
+            return [(n, c, self._exemples.get(n + " (charge)")
+                     or self._exemples.get(n, ""))
+                    for n, c in sorted(self._evenements.items(),
+                                       key=lambda x: -x[1])]
 
     def lus(self, paire: str, n: int) -> None:
         """`n` éléments que l'adaptateur vient de lire dans le tampon."""

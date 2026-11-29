@@ -828,8 +828,29 @@ async def _resume(superviseur: Superviseur, etat: EtatCollecte,
         messages = _observation_des_messages(course)
         if messages:
             lignes.append(messages)
+        recensement = _recensement_des_messages()
+        if recensement:
+            lignes.append(recensement)
     lignes.append(f"Mémoire : {memoire.resume()}")
     lignes.append(f"<code>{version_deployee.resume()}</code>")
+    return "\n".join(lignes)
+
+
+def _recensement_des_messages() -> str | None:
+    """Les types de messages reçus du broker, pour trouver ceux qu'on ne lit
+    pas (le sentiment des traders ?). Passif, en mémoire."""
+    import html
+    from maxprofit.collect.observation_flux import OBSERVATION
+    try:
+        evts = OBSERVATION.evenements()
+    except Exception:                                    # noqa: BLE001
+        return None
+    if not evts:
+        return None
+    lignes = ["<b>Messages du broker</b> (nom · nombre · exemple) :"]
+    for nom, n, ex in evts[:25]:
+        lignes.append(f"• {html.escape(nom)} · {n} · "
+                      f"<code>{html.escape(ex[:120])}</code>")
     return "\n".join(lignes)
 
 
