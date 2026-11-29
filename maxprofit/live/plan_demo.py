@@ -141,6 +141,13 @@ ECART_DEBIT_PAR_JOUR = 6.5
 #: les deux périodes. Elle retire 5 % des trades et un tiers des pertes.
 HEURES_EVITEES_UTC = frozenset({2})
 
+#: Écarter les signaux posés sur un niveau ÉVIDENT (voir
+#: `strategies/niveaux_evidents.py`). Mesuré le 29/11 : zone sur un niveau clé
+#: 47,6 % en confirmation contre 53,1 % sans ; sommet/creux M15 sous l'entrée,
+#: 39,2 % puis 35,9 % sur nos ordres réels. Pré-inscrit : jugé sur les ordres
+#: à venir (docs/preinscription_niveaux_evidents.md).
+NIVEAUX_EVIDENTS_EVITES = True
+
 REFUS_AVANT_QUARANTAINE = 3
 
 #: Plafond de la quarantaine quand elle double. Vingt-quatre heures : au-delà
@@ -1275,6 +1282,13 @@ class CoursePlanDemo:
         if int(ctx.get("heure_utc", -1)) in HEURES_EVITEES_UTC:
             self.etat.noter("heure_evitee")
             return None
+        if NIVEAUX_EVIDENTS_EVITES:
+            motif = self._niveau_evident(paire, signal, bougies[-1])
+            if motif:
+                self.etat.noter("niveau_evident")
+                log.info("%s %s écarté : %s.", paire, signal.direction.name,
+                         motif)
+                return None
         if self._ecarte_par_une_lecon(paire, signal, ctx):
             self.etat.noter("lecon")
             return None
@@ -1325,6 +1339,22 @@ class CoursePlanDemo:
         self.etat.noter("retenus")
         self.etat.signaux_trouves += 1
         return signal, ctx, derniere.ts_sec + 60, bougies
+
+    def _niveau_evident(self, paire: str, signal, derniere) -> str | None:
+        """Le motif d'écart si le signal tombe sur un niveau évident. Une
+        lecture impossible n'écarte rien : le filtre ne doit jamais couper la
+        course à lui seul."""
+        from maxprofit.strategies.niveaux_evidents import niveau_evident
+        try:
+            fin = derniere.ts_sec + 60
+            jour = [b for b in self.lecteur.candles(paire, 60, fin - 86400, fin)
+                    if b.complete]
+            return niveau_evident(jour, (signal.features or {}).get("niveau"),
+                                  signal.direction is Direction.CALL)
+        except Exception:                        # noqa: BLE001
+            log.debug("Niveaux évidents illisibles pour %s", paire,
+                      exc_info=True)
+            return None
 
     def _confirmer_en_m1(self, paire: str, signal, bougies, vue):
         """La confirmation M1 demandée le 2026-10-02 : « la stratégie de
