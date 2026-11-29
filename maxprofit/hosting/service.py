@@ -1202,23 +1202,53 @@ def _engulfing_avancement() -> str | None:
     return en.avancement()
 
 
+def _base_de_lecture(environ, sonder=None) -> tuple[str, str]:
+    """(url, nom) de la base que lisent les études, ou ("", "").
+
+    La relève désignée au démarrage ; sinon, la plus à jour des AUTRES bases
+    du pool, même pleine : une base pleine (1 Go Neon) refuse d'écrire, pas
+    de se lire, et le pool l'écarte de la bascule, pas de la lecture. C'est
+    alors une archive : chaque étude compare ses résumés jour par jour à
+    ceux de l'active, et lit sur l'active les jours qui diffèrent."""
+    from maxprofit.store import pool
+    url = environ.get(pool.ENV_RELEVE, "")
+    if url:
+        return url, "relève"
+    sonder = sonder or pool.sonder
+    active = pool.nettoyer_url(environ.get("DATABASE_URL") or "")
+    lisibles = []
+    for nom, url in pool.bases_du_pool(environ):
+        if url == active:
+            continue
+        etat = sonder(nom, url)
+        if etat.joignable or etat.raison.startswith("pleine"):
+            lisibles.append(etat)
+    if not lisibles:
+        return "", ""
+    archive = max(lisibles, key=lambda e: (e.derniere_ts is not None,
+                                           e.derniere_ts or 0))
+    return archive.url, "archive"
+
+
 def _sur_la_releve(chemin, sur_l_active: bool, pastille: str, commande: str,
                    libelle: str, faire, environ=None, ouvrir_url=None
                    ) -> tuple[str, list[tuple[bytes, str, str]]]:
-    """Ouvre la relève et l'active en LECTURE SEULE, et rend `faire(lue,
-    active, nom de la base lue)`. Sur l'active seule si demandé ; sans
-    active joignable, la copie est dite non vérifiée."""
+    """Ouvre la relève (ou, sans relève, l'archive : voir `_base_de_lecture`)
+    et l'active en LECTURE SEULE, et rend `faire(lue, active, nom de la base
+    lue)`. Sur l'active seule si demandé ; sans active joignable, la copie
+    est dite non vérifiée."""
     import html
-    from maxprofit.store import pool, postgres
+    from maxprofit.store import postgres
     from maxprofit.store.db import open_read_only
     from maxprofit.store.diagnostic_stockage import lecture_seule
     environ = os.environ if environ is None else environ
     ouvrir_url = ouvrir_url or postgres.ouvrir
-    url_releve = environ.get(pool.ENV_RELEVE, "")
+    url_releve, nom_lu = (("", "") if sur_l_active
+                          else _base_de_lecture(environ))
     if not sur_l_active and not url_releve:
         return (f"{pastille} Aucune relève déclarée ou joignable au "
-                f"démarrage. /{commande} active lit tout sur la base active "
-                f"(son quota de transfert)."), []
+                f"démarrage, ni d'autre base lisible. /{commande} active lit "
+                f"tout sur la base active (son quota de transfert)."), []
     ouvertes = []
 
     def ouvrir(faire):
@@ -1244,7 +1274,7 @@ def _sur_la_releve(chemin, sur_l_active: bool, pastille: str, commande: str,
         if sur_l_active:
             return faire(active, None, "active")
         releve = ouvrir(lambda: ouvrir_url(url_releve))
-        return faire(releve, active, "relève")
+        return faire(releve, active, nom_lu)
     except Exception as erreur:                          # noqa: BLE001
         log.exception("%s impossible", libelle)
         return (f"{pastille} {libelle} impossible : "
