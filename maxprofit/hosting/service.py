@@ -416,6 +416,10 @@ async def _servir(args) -> int:
                 _echelles, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
             bot._echelles_avancement = _echelles_avancement
+            bot._imitation = lambda argument: asyncio.to_thread(
+                _imitation, cfg.db,
+                getattr(_course.get("sup"), "_course", None), argument)
+            bot._imitation_avancement = _imitation_avancement
             bot._verifier = lambda argument: asyncio.to_thread(
                 _verifier, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
@@ -1203,6 +1207,28 @@ def _echelles_avancement() -> str | None:
     """Où en est l'étude /echelles en cours (lu en mémoire)."""
     from maxprofit.live import echelles as ec
     return ec.avancement()
+
+
+def _imitation(chemin, course, argument: str = "", environ=None,
+               ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
+    """`/imitation [essai] [active]` : la méthode des traders des vidéos du
+    29/11, codée règle par règle (protocole 704a7d5c), en lecture seule sur
+    la relève ; `essai` : le contrôle technique, sans aucun taux."""
+    from maxprofit.live import imitation as im
+    mots = argument.lower().split()
+    return _sur_la_releve(
+        chemin, "active" in mots, "🎬", "imitation",
+        "Essai /imitation" if "essai" in mots else "Imitation des vidéos",
+        lambda lue, active, nom: im.etude(
+            lue, active, course, nom_lecture=nom, essai="essai" in mots,
+            version=version_deployee.commit()),
+        environ, ouvrir_url)
+
+
+def _imitation_avancement() -> str | None:
+    """Où en est l'étude /imitation en cours (lu en mémoire)."""
+    from maxprofit.live import imitation as im
+    return im.avancement()
 
 
 def _verifier(chemin, course, argument: str = "", environ=None,

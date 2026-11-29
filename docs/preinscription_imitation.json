@@ -1,0 +1,59 @@
+{
+  "objet": "Imiter, règle par règle, la méthode des traders des trois vidéos TikTok du 29/11 (un même compte : AUD/NZD OTC, USD/BRL OTC et NZD/JPY OTC, bougies M1, trades d'une minute, lignes horizontales aux extrêmes récents), sur toutes les paires et tous les jours collectés : leurs règles battent-elles le point mort de 52,0833 % hors échantillon, et à quelle fréquence produisent-elles des séances comme celles des vidéos ?",
+  "demande": "29/11 : « Analyse ce qu'il fait dans la vidéo essaie de faire comme lui … il fait 7/8 essaie d'en faire de même dans les codes », puis deux vidéos de plus : « Je te donne les vidéos de ceux qui gagnent »",
+  "videos": {
+    "video_1": "AUD/NZD OTC, compte « QT Real », 40 $ par trade, payout 92 %, échéance à la minute suivante (10 h 03 à 10 h 09, UTC−5). Lignes à 1,13299 (plus haut de la demi-heure) et 1,12637 (plus bas récent). 8 trades en 5 décisions : 2 ventes sur un repli dans la baisse (gagnées), 1 achat vers le support cassé juste après la cassure (gagné), 1 vente au retour sous le support cassé (perdue), 2 ventes au retour sur le support cassé (gagnées), 2 ventes après une grande bougie rouge qui casse le plus bas (gagnées).",
+    "video_2": "USD/BRL OTC (paire non collectée), 50 $ par trade, payout 92 %, durée fixe d'une minute. Lignes à 4,2341 et 4,2066, les bornes de l'étendue récente ; ventes et achats aux abords de ces lignes et de lignes de tendance tracées.",
+    "video_3": "NZD/JPY OTC, 60 $ par trade, payout 92 %, échéance à la minute suivante (9 h 12 à 9 h 17, UTC−5). Lignes à 87,622 (haut de l'étendue) et 87,446. 5 trades en 4 décisions : 1 achat à la cassure de 87,622 (gagné), 1 vente au-dessus du niveau cassé, vers lui (gagnée), 1 vente au-dessus du niveau (perdue), 2 ventes sur le niveau (gagnées).",
+    "lecture": "une même méthode : des niveaux horizontaux aux extrêmes des 15 à 60 dernières minutes, la tendance lue sur ces extrêmes, et des trades d'une minute sur quatre situations : le repli dans la tendance, le rejet d'un niveau, la cassure d'un niveau (dans son sens, ou vers le niveau cassé : les deux sens sont dans les vidéos), le retour sur un niveau cassé. Les mises doublées ne changent pas le taux : ce sont des décisions qui se comptent."
+  },
+  "donnees": {
+    "bougies": "candles M1 complètes, lues sur la relève (ou l'archive) ; un jour dont le résumé diffère de l'active est lu sur l'active",
+    "ticks": "tick_paths, mêmes règles",
+    "payouts": "payouts (points de changement), mêmes règles",
+    "paires": "toutes les paires qui ont des bougies M1 dans la période (USD/BRL n'en fait pas partie)",
+    "debut_utc": "2026-10-06T00:00:00Z",
+    "fin_exploration_utc": "2026-11-03T00:00:00Z",
+    "fin_validation": "début du jour UTC du lancement : seuls des jours complets sont lus"
+  },
+  "fenetres_bougies": [15, 30, 60],
+  "definitions": {
+    "fenetre": "pour la bougie i et la fenêtre N : le plus haut H et le plus bas B des bougies i − N + 1 à i, et les rangs tH, tB de leurs dernières occurrences",
+    "fenetre_precedente": "Hp et Bp : le plus haut et le plus bas des N bougies qui précèdent i (i − N à i − 1)",
+    "tendance": "baissière si tH < tB (le plus haut est plus ancien que le plus bas), haussière si tB < tH, aucune si tH = tB",
+    "cassure": "la bougie j casse à la baisse si sa clôture est strictement sous Bp(j), au niveau Bp(j) ; à la hausse si sa clôture est strictement au-dessus de Hp(j), au niveau Hp(j)",
+    "mediane": "e(i) : médiane des étendues (haut − bas) des 50 bougies qui précèdent i (médiane de 50 valeurs : moyenne des 25e et 26e)",
+    "continuite": "les 120 bougies qui finissent en i se suivent, minute après minute"
+  },
+  "regles": {
+    "repli": "tendance baissière, bougie i verte (clôture > ouverture) et clôture sous le milieu (H + B) / 2 : vente ; tendance haussière, bougie i rouge et clôture au-dessus du milieu : achat",
+    "rejet": "le haut de i atteint Hp (haut ≥ Hp) et la clôture reste au plus à Hp : vente ; le bas de i atteint Bp et la clôture reste au moins à Bp : achat ; les deux à la fois : rien",
+    "cassure": "la bougie i casse à la hausse : achat ; à la baisse : vente",
+    "retest": "la dernière cassure des bougies i − 5 à i − 1 (la plus récente, dans un sens ou l'autre) a eu lieu au niveau S, et la clôture de i est à moins d'une demi-étendue médiane de S (|clôture − S| ≤ e(i) / 2) : trade dans le sens de cette cassure",
+    "combinee": "les règles repli, rejet, cassure et retest qui se déclenchent sur i, si elles vont toutes dans le même sens : trade dans ce sens ; si elles se contredisent : rien"
+  },
+  "execution": {
+    "decision": "à la clôture de la bougie i",
+    "entree": "dernier tick connu 2 s après la décision, daté de 10 s au plus",
+    "sortie": "dernier tick connu 60 s après la décision (la fin de la minute suivante, comme dans les vidéos), daté de 10 s au plus",
+    "continuite": "les minutes de l'entrée à la sortie ont leur chemin de ticks",
+    "issue": "hausse si la sortie dépasse strictement l'entrée, baisse si elle est strictement en dessous, égalité sinon ; une égalité est une perte",
+    "jouable": "dernier payout du flux relevé au plus tard à l'entrée ≥ 84",
+    "periode_et_bloc": "ceux du jour UTC de l'entrée ; il n'y a pas d'épisodes, la dépendance entre décisions voisines est prise en compte par le bootstrap par blocs paire × jour"
+  },
+  "cases": "5 règles × 3 fenêtres = 15 cases ; chaque case choisit en exploration entre « comme eux » (le sens donné par la règle) et « à l'inverse » (à l'inverse s'il gagne strictement plus souvent), et garde ce choix en validation",
+  "seances": "pour chaque case, dans le sens « comme eux » : par paire et par période, les décisions dans l'ordre du temps, coupées en blocs consécutifs disjoints de 5 décisions puis de 8 décisions ; la part des blocs de 5 avec au moins 4 gains (le hasard d'une pièce : 6/32 = 18,75 %) et des blocs de 8 avec au moins 7 gains (9/256 = 3,52 %), et la plus longue série de gains (paire et jour, sans heure) ; descriptif, sans verdict",
+  "selection": {
+    "exploration": "jours du 06/10 au 02/11 : une case est retenue si son sens choisi atteint 52,0833 % sur au moins 300 décisions jouables",
+    "validation": "jours du 03/11 à la veille du lancement : chaque case retenue est jugée dans son sens contre 52,0833 %, avec au moins 100 décisions ; p unilatérale du bootstrap par blocs paire × jour (1 000 tirages, graine 7) ; Benjamini-Hochberg à 10 % sur les cases jugées",
+    "verdict": "validée si BH la retient et que son taux dépasse 52,0833 % ; sinon non reproduite",
+    "confirmation": "une case validée n'est pas une stratégie : elle est gelée, puis confirmée sur des jours postérieurs au lancement, avant tout essai en démo"
+  },
+  "rapport": "aucune ventilation par heure ni par paire × heure (la confirmation EURJPY 22 h reste aveugle) ; pour chaque case, les taux « comme eux » en exploration et en validation, le sens choisi et le verdict ; les séances ; le détail par paire et par sens des cases retenues",
+  "interdits": [
+    "lecture seule : aucune écriture en base, sortie en CSV seulement",
+    "aucun appel à l'exécution des ordres, aucun changement de la course, de la collecte, de ZoneH1, des échéances ni des configurations",
+    "aucune règle, aucune fenêtre ni aucun réglage ne s'ajoute ou ne se rechoisit après le gel",
+    "aucun argent réel sur une case validée avant sa confirmation, et pas même après sans un essai en démo"
+  ]
+}
