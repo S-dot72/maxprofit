@@ -81,6 +81,21 @@ SERIES = (
     ("sentiment", "minute_sec", "maj"),
 )
 
+#: Une base NEUVE (table vide) ne reçoit des grandes séries que leurs
+#: derniers jours : l'historique entier (856 Mo le 27/11) ne tient plus dans
+#: une base gratuite de 1 Go, qui serait pleine dès sa première passe. La
+#: course et la collecte n'en lisent que les dernières heures ; l'historique
+#: reste lisible sur l'ancienne base, que les études lisent comme archive.
+#: Les tables du plan, les ordres et l'uptime sont recopiés en entier.
+FENETRE_NEUVE_SEC = 7 * 86400
+SERIES_FENETREES = frozenset({"candles", "payouts", "tick_paths",
+                              "sentiment"})
+
+#: Une base PLEINE garde la main tant qu'aucune autre base n'est à jour à
+#: moins d'une heure près : sans cela, une base neuve encore vide deviendrait
+#: l'active au premier redémarrage, et la course repartirait sans son état.
+RETARD_BASCULE_SEC = 3600
+
 #: Petites tables recopiées entières, la plus récente l'emportant.
 PETITES = ("operateurs", "plan_etat", "reglages")
 
@@ -186,13 +201,25 @@ def choisir(etats: list[EtatBase], actuelle: str = ""):
     Active : la joignable la plus à jour — c'est là que la production écrivait.
     À égalité, celle déjà désignée par `DATABASE_URL`, pour ne pas basculer
     sans raison. Relève : la plus à jour des autres joignables, pour que la
-    rattraper coûte le moins possible.
+    rattraper coûte le moins possible. Une base pleine reste l'active tant
+    qu'aucune joignable n'est à jour à `RETARD_BASCULE_SEC` près.
     """
     joignables = [e for e in etats if e.joignable]
-    if not joignables:
-        return None, None
     rang = lambda e: (e.derniere_ts if e.derniere_ts is not None else -1,
                       e.url == actuelle)
+    pleines = [e for e in etats if e.raison.startswith("pleine")
+               and e.derniere_ts is not None]
+    if pleines:
+        # Une base pleine écrit encore jusqu'à la limite ; elle ne cède la
+        # place qu'à une base à jour, et en attendant celle-ci la suit.
+        pleine = max(pleines, key=rang)
+        meilleure = max(joignables, key=rang) if joignables else None
+        if (meilleure is None or meilleure.derniere_ts is None
+                or meilleure.derniere_ts
+                < pleine.derniere_ts - RETARD_BASCULE_SEC):
+            return pleine, meilleure
+    if not joignables:
+        return None, None
     active = max(joignables, key=rang)
     autres = [e for e in joignables if e is not active]
     releve = max(autres, key=rang) if autres else None
@@ -251,8 +278,10 @@ def _date(ts) -> str:
 def synchroniser(source, cible, journal=log.info, attendre=None) -> dict:
     """Recopie dans `cible` ce que `source` a de nouveau. Idempotent.
 
-    Une première passe vers une base vide recopie tout, par tranches d'un
-    jour ; les suivantes ne relisent que la dernière heure et ce qui l'a suivie.
+    Une première passe vers une base vide recopie, par tranches d'un jour,
+    les derniers jours des grandes séries (`FENETRE_NEUVE_SEC`) et tout le
+    reste ; les suivantes ne relisent que la dernière heure et ce qui l'a
+    suivie.
     """
     # La campagne D'ABORD : si la source tombe en cours de passe (quota), ce
     # qui ne se recollecte pas doit déjà être à l'abri. Les ordres avant leurs
@@ -289,6 +318,8 @@ def _synchroniser_serie(source, cible, table, colonne, regle) -> int:
     deja = cible.execute(f"SELECT MAX({colonne}) FROM {table}").fetchone()[0]
     if deja is None:
         bas = source.execute(f"SELECT MIN({colonne}) FROM {table}").fetchone()[0]
+        if table in SERIES_FENETREES:
+            bas = max(int(bas), int(haut) - FENETRE_NEUVE_SEC)
     else:
         bas = int(deja) - MARGE_SEC
     entete = f"INSERT INTO {table} ({', '.join(communes)})"
