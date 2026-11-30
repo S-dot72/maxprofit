@@ -712,3 +712,31 @@ def test_le_service_et_la_commande(monkeypatch, tmp_path):
     assert any(t.startswith("🎬 L'imitation est déjà en cours : paire")
                for t in textes)
     assert any(t.startswith("⏳ 🎬 Imitation : paire") for t in textes)
+
+
+def test_une_active_amputee_ne_vide_pas_l_exploration(tmp_path):
+    """Le 30/11 : l'active n'avait plus les ticks des jours d'exploration,
+    l'archive si. Tous ces jours étaient lus sur l'active, et l'exploration
+    ne jugeait AUCUNE décision. Ils se lisent maintenant sur l'archive."""
+    archive = tmp_path / "archive.db"
+    _base(archive)
+    active = tmp_path / "active.db"
+    shutil.copy(archive, active)
+    c = open_read_write(active)
+    c.execute("DELETE FROM tick_paths WHERE minute_sec < ?",
+              (im.FIN_EXPLORATION,))
+    c.commit()
+    c.close()
+    a, r = open_read_only(active), open_read_only(archive)
+    try:
+        rapport, fichiers = im.etude(r, a, maintenant=FIN_DONNEES + 3600,
+                                     respirer=lambda: None)
+    finally:
+        a.close()
+        r.close()
+    cases = _lignes(fichiers, "imitation_cases.csv")
+    explo = [c for c in cases if c["regle"] == "combinee"
+             and c["periode"] == X]
+    assert all(int(c["n"]) > 500 for c in explo)
+    assert ", dont 0 sans ticks" in rapport
+    assert "jours lus sur l'active : 0" in rapport
