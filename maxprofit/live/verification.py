@@ -108,6 +108,7 @@ class Trade:
     statut: str = ""
     payout: float | None = None
     regles: list | None = None  # les cases de /imitation à l'entrée
+    bougies: bool | None = None  # les 120 bougies d'avant se suivaient-elles ?
 
     @property
     def pip(self) -> float:
@@ -411,12 +412,14 @@ def retrouver_le_jour(trades: list[Trade], marche: Marche,
     return classement
 
 
-def regles_du_code(t: Trade, marche: Marche) -> list[tuple[str, int, int]]:
+def regles_du_code(t: Trade, marche: Marche
+                   ) -> list[tuple[str, int, int]] | None:
     """Les cases de /imitation (règle, fenêtre, sens) déclenchées à la
     dernière bougie close avant l'entrée du trade, sur les bougies faites
-    de nos ticks ; [] si les 120 bougies d'avant ne se suivent pas."""
+    de nos ticks ; [] si aucune ne se déclenche, None si les 120 bougies
+    d'avant ne se suivent pas (le code ne pouvait rien dire)."""
     if t.utc_ms is None:
-        return []
+        return None
     derniere = t.utc_ms // 60000 * 60 - 60
     bougies = []
     for m in range(derniere - 60 * (im.N_CONTINU + 5), derniere + 60, 60):
@@ -425,8 +428,10 @@ def regles_du_code(t: Trade, marche: Marche) -> list[tuple[str, int, int]]:
             px = d[1]
             bougies.append(en.Bougie(m, px[0], max(px), min(px), px[-1]))
     if not bougies or bougies[-1].ts_sec != derniere:
-        return []
+        return None
     serie = nv.SerieU(bougies)
+    if not serie.continue_(len(serie) - 1, im.N_CONTINU):
+        return None
     for i, declenchees in im.signaux(serie):
         if i == len(serie) - 1:
             return [(im.CASES[c][0], im.CASES[c][1], sens)
@@ -451,6 +456,13 @@ def _regles_texte(regles: list[tuple[str, int, int]], sens: int) -> str:
     accord = ("dans son sens" if sens_code == {sens} else
               "contre lui" if sens_code == {-sens} else "partagé")
     return ", ".join(morceaux) + f" — {accord}"
+
+
+def _code_texte(t: Trade) -> str:
+    """Ce que le code voyait à l'entrée, ou pourquoi il ne voyait rien."""
+    if t.bougies is False:
+        return "bougies incomplètes avant l'entrée"
+    return "" if t.regles is None else _regles_texte(t.regles, t.sens)
 
 
 def evaluer(t: Trade, marche: Marche, fuseau: tzinfo,
@@ -620,6 +632,7 @@ def verifier(conn, argument: str, *, maintenant: float | None = None,
         evaluer(t, marche, fuseau, int(maintenant * 1000))
         if t.issue is not None:
             t.regles = regles_du_code(t, marche)
+            t.bougies = t.regles is not None
     b = bilan(trades)
     return texte(trades, erreurs, b, origine), fichiers(trades, erreurs)
 
@@ -698,17 +711,23 @@ def texte(trades: list[Trade], erreurs, b: dict, origine: str) -> str:
                 f"⚠ {b['a_la_minute']} heure(s) sans les secondes : prises "
                 "au début de la minute, le résultat est alors approximatif.")
     vus = [t for t in trades if t.regles is not None]
-    if vus:
+    trous = sum(t.bougies is False for t in trades)
+    if vus or trous:
         avec = [t for t in vus if any(r != "combinee"
                                       for r, _, _ in t.regles)]
         dans = [t for t in avec
                 if {s for r, _, s in t.regles if r != "combinee"}
                 == {t.sens}]
+        phrase = (f"le code avait un signal à {len(avec)} de ses {len(vus)} "
+                  f"entrées jugées, dans son sens pour {len(dans)}" if vus
+                  else "aucune entrée jugée n'a ses 2 h de bougies "
+                  "complètes avant elle : rien n'est comparé")
+        if vus and trous:
+            phrase += (f" ; {trous} autre(s) sans les 2 h de bougies "
+                       "complètes avant l'entrée, non comparée(s)")
         morceaux.append(
             f"<b>Ses entrées et le code</b> (/imitation, à la dernière "
-            f"bougie close avant l'entrée) : le code avait un signal à "
-            f"{len(avec)} de ses {len(vus)} entrées jugées, dans son sens "
-            f"pour {len(dans)}.")
+            f"bougie close avant l'entrée) : {phrase}.")
     morceaux.append("<b>Détail</b> :" if trades else "")
     for t in trades[:MAX_DETAIL]:
         quand = t.local.strftime("%d/%m %H:%M:%S" if t.secondes
@@ -724,8 +743,8 @@ def texte(trades: list[Trade], erreurs, b: dict, origine: str) -> str:
                    f"{_prix(t.sortie[1], t.pip)} {marque}")
             if t.annonce is not None and t.annonce != t.issue:
                 fin += " (annoncé autrement)"
-        if t.regles is not None:
-            fin += f" ; code : {_regles_texte(t.regles, t.sens)}"
+        if t.regles is not None or t.bougies is False:
+            fin += f" ; code : {_code_texte(t)}"
         paire = html.escape(t.paire, quote=False)
         morceaux.append(f"• L{t.ligne} {quand} {paire} {sens} {duree} : "
                         f"{fin}")
@@ -768,8 +787,7 @@ def fichiers(trades: list[Trade], erreurs) -> list[tuple[bytes, str, str]]:
             "conforme": "" if t.annonce is None or t.issue is None else
             int(t.annonce == t.issue),
             "payout_flux": "" if t.payout is None else f"{t.payout:.0f}",
-            "regles_du_code": "" if t.regles is None else
-            _regles_texte(t.regles, t.sens),
+            "regles_du_code": _code_texte(t),
             "statut": t.statut})
     for numero, brut, raison in erreurs:
         lignes.append({"ligne": numero, "texte": brut,

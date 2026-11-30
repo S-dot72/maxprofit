@@ -343,11 +343,13 @@ def prix_du_jour(t: int) -> float:
 
 
 def _base_jours(chemin: Path, jours=(-3, -2, -1, 0), minutes=60,
-                prix=prix_du_jour) -> Path:
+                prix=prix_du_jour, sans=()) -> Path:
     conn = open_read_write(chemin)
     w = MarketWriter(conn)
     for j in jours:
         for k in range(minutes):
+            if k in sans:
+                continue
             m = JOUR + 86400 * j + HEURE + 60 * k
             w.insert_tick_paths([encoder([Tick(PAIRE, (m + s) * 1000,
                                                prix(m + s))
@@ -423,3 +425,30 @@ def test_le_rapport_dit_si_le_code_voyait_son_entree(tmp_path):
             "sens pour 1") in texte
     contenu = fichiers[0][0].decode("utf-8")
     assert "regles_du_code" in contenu and "cassure 15·30·60" in contenu
+
+
+def test_un_trou_avant_l_entree_n_est_pas_un_silence_du_code(tmp_path):
+    """Une minute sans ticks dans les 2 h d'avant : le code ne pouvait rien
+    dire. Le rapport l'écrit, et ne compte pas cette entrée parmi celles
+    où le code « n'avait rien »."""
+    def prix(t):
+        k = (t - JOUR - HEURE) // 60
+        return 1.10000 if k < 130 else 1.10100
+    base = _base_jours(tmp_path / "active.db", jours=(0,), minutes=200,
+                       prix=prix, sans=(60,))
+    lignes = ["fuseau UTC+3"]
+    for minute in (131, 185):        # 11..130 a le trou ; 65..184 non
+        t = JOUR + HEURE + 60 * minute + 2
+        heure = datetime.fromtimestamp(t, timezone.utc).astimezone(UTC3)
+        lignes.append(f"EURUSD CALL {heure:%d/%m/%Y %H:%M:%S} 1min")
+    texte, fichiers = _verifier(base, "\n".join(lignes[:2]))
+    assert "code : bougies incomplètes avant l'entrée" in texte, texte
+    assert ("aucune entrée jugée n'a ses 2 h de bougies complètes avant "
+            "elle : rien n'est comparé") in texte
+    texte, fichiers = _verifier(base, "\n".join(lignes))
+    assert texte.count("code : bougies incomplètes avant l'entrée") == 1
+    assert ("entrées jugées" in texte and "de ses 1 entrées jugées" in texte
+            and "1 autre(s) sans les 2 h de bougies complètes avant "
+            "l'entrée, non comparée(s)") in texte, texte
+    contenu = fichiers[0][0].decode("utf-8")
+    assert contenu.count("bougies incomplètes avant l'entrée") == 1
