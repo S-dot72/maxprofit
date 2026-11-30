@@ -16,6 +16,15 @@ par demi-heure de −12 h à +14 h, où nos ticks collent le mieux à ces prix.
 Sans l'un ni l'autre, c'est le fuseau d'affichage du projet, et le rapport le
 dit en premier.
 
+Une ligne « date inconnue » fait chercher le JOUR : celui, depuis le 06/10,
+où nos ticks collent le mieux aux prix d'entrée donnés (au moins 3, à 1,5
+pip près en médiane), avec le fuseau s'il n'est pas donné. Pour chaque
+trade, le rapport dit aussi quelles règles de /imitation se déclenchaient à
+la dernière bougie close avant l'entrée, et si elles jouaient dans son sens.
+
+Les ticks se lisent sur la base active, puis sur l'archive pour un jour que
+l'active n'a plus.
+
 Rien n'est écrit en base, aucun ordre ; la course et la collecte ne sont pas
 touchées.
 """
@@ -32,6 +41,8 @@ from zoneinfo import ZoneInfo
 
 from maxprofit.core import timebase
 from maxprofit.live import engulfing as en
+from maxprofit.live import imitation as im
+from maxprofit.live import niveaux as nv
 from maxprofit.live.selection3 import PAYOUT_AVANT
 
 CALL, PUT = 1, -1
@@ -46,6 +57,13 @@ PAYOUT = 0.92
 DECALAGES = tuple(h / 2 for h in range(-24, 29))
 #: Écart médian maximal, en pips, pour accepter un fuseau retrouvé.
 ECART_MAX_PIPS = 3.0
+#: « date inconnue » : le jour se cherche depuis le début des ticks étudiés,
+#: et n'est accepté qu'à 1,5 pip près en médiane (des milliers de couples
+#: jour × fuseau sont essayés : il faut être plus exigeant).
+DATE_INCONNUE = frozenset({"inconnue", "inconnu", "?", "cherche",
+                           "chercher"})
+DEBUT_RECHERCHE = en.DEBUT
+ECART_MAX_JOUR_PIPS = 1.5
 
 SENS = {
     "call": CALL, "haut": CALL, "hausse": CALL, "achat": CALL, "buy": CALL,
@@ -89,6 +107,7 @@ class Trade:
     issue: int | None = None   # 1 gagné, −1 perdu, 0 égalité
     statut: str = ""
     payout: float | None = None
+    regles: list | None = None  # les cases de /imitation à l'entrée
 
     @property
     def pip(self) -> float:
@@ -249,6 +268,10 @@ def lire(texte: str, maintenant: datetime):
                 erreurs.append((numero, brut, str(erreur)))
             continue
         if bas.startswith("date"):
+            if brut[4:].strip(" :=").lower() in DATE_INCONNUE:
+                date_defaut = maintenant.replace(hour=0, minute=0, second=0,
+                                                 microsecond=0)
+                continue
             d = _date(brut[4:].strip(" :="), maintenant)
             if d is None:
                 erreurs.append((numero, brut, "date illisible"))
@@ -276,20 +299,24 @@ class Marche:
     trades se lisent paire par paire, dans l'ordre du temps, pour que la
     mémoire ne dépende pas du nombre de jours couverts."""
 
-    def __init__(self, conn) -> None:
+    def __init__(self, conn, secours=None) -> None:
         self.conn = conn
+        self.secours = secours
         self._ticks: dict[str, en.Ticks] = {}
         self.jours_lus: list[tuple[str, int]] = []
+
+        def base_de(table, nom, jour):
+            return self.conn
+        base_de.autre = lambda table, nom, jour: self.secours
+        self._base_de = base_de
 
     def ticks(self, paire: str) -> en.Ticks:
         if paire not in self._ticks:
             self._ticks.clear()
             def charger(jour: int, paire=paire):
                 self.jours_lus.append((paire, jour))
-                return {int(r[0]): (int(r[1]), int(r[2]), bytes(r[3]))
-                        for r in self.conn.execute(
-                            en.SQL_CHEMINS, (paire, jour * 86400,
-                                             (jour + 1) * 86400)).fetchall()}
+                return en.chemins_du_jour(self._base_de, paire, jour,
+                                          2 ** 40)
             self._ticks[paire] = en.Ticks(charger)
         return self._ticks[paire]
 
@@ -304,9 +331,14 @@ class Marche:
         return connu
 
     def payout(self, paire: str, t_sec: float) -> float | None:
-        ligne = self.conn.execute(PAYOUT_AVANT, (paire, int(t_sec) + 1)
-                                  ).fetchone()
-        return float(ligne[1]) if ligne and ligne[1] is not None else None
+        for conn in (self.conn, self.secours):
+            if conn is None:
+                continue
+            ligne = conn.execute(PAYOUT_AVANT, (paire, int(t_sec) + 1)
+                                 ).fetchone()
+            if ligne and ligne[1] is not None:
+                return float(ligne[1])
+        return None
 
 
 def _utc_ms(local: datetime, fuseau: tzinfo) -> int:
@@ -339,6 +371,86 @@ def retrouver_fuseau(trades: list[Trade], marche: Marche
             if meilleur is None or score < meilleur[1]:
                 meilleur = (decalage, score, len(ecarts[decalage]))
     return meilleur
+
+
+def cherche_le_jour(texte: str) -> bool:
+    """Le message demande-t-il de chercher le jour (« date inconnue ») ?"""
+    for ligne in texte.splitlines():
+        bas = ligne.strip().lower()
+        if bas.startswith("date") and bas[4:].strip(" :=") in DATE_INCONNUE:
+            return True
+    return False
+
+
+def retrouver_le_jour(trades: list[Trade], marche: Marche,
+                      fuseaux: list[tuple[float | None, tzinfo]],
+                      jours: list) -> list[tuple[float, object, int, int]]:
+    """Les couples (jour, fuseau) classés du meilleur au moins bon :
+    (écart médian en pips, jour, rang du fuseau, prix comparés), pour ceux
+    qui comparent au moins 3 prix. Chaque trade garde son heure ; seul le
+    jour change."""
+    avec_prix = sorted((t for t in trades if t.prix is not None),
+                       key=lambda t: (t.paire, t.local.time()))
+    ecarts: dict[tuple[object, int], list[float]] = {}
+    for paire in sorted({t.paire for t in avec_prix}):
+        de_la_paire = [t for t in avec_prix if t.paire == paire]
+        for jour in jours:
+            marche.oublier_avant(paire, int(datetime.combine(
+                jour, datetime.min.time(), timezone.utc).timestamp())
+                - 2 * 86400)
+            for t in de_la_paire:
+                local = datetime.combine(jour, t.local.time())
+                for k, (_, fuseau) in enumerate(fuseaux):
+                    connu = marche.prix_a(paire, _utc_ms(local, fuseau))
+                    if connu is not None:
+                        ecarts.setdefault((jour, k), []).append(
+                            abs(t.prix - connu[1]) / t.pip)
+    classement = [(median(v), jour, k, len(v))
+                  for (jour, k), v in ecarts.items() if len(v) >= 3]
+    classement.sort(key=lambda x: (x[0], -x[3]))
+    return classement
+
+
+def regles_du_code(t: Trade, marche: Marche) -> list[tuple[str, int, int]]:
+    """Les cases de /imitation (règle, fenêtre, sens) déclenchées à la
+    dernière bougie close avant l'entrée du trade, sur les bougies faites
+    de nos ticks ; [] si les 120 bougies d'avant ne se suivent pas."""
+    if t.utc_ms is None:
+        return []
+    derniere = t.utc_ms // 60000 * 60 - 60
+    bougies = []
+    for m in range(derniere - 60 * (im.N_CONTINU + 5), derniere + 60, 60):
+        d = marche.ticks(t.paire).minute(m)
+        if d is not None and d[1]:
+            px = d[1]
+            bougies.append(en.Bougie(m, px[0], max(px), min(px), px[-1]))
+    if not bougies or bougies[-1].ts_sec != derniere:
+        return []
+    serie = nv.SerieU(bougies)
+    for i, declenchees in im.signaux(serie):
+        if i == len(serie) - 1:
+            return [(im.CASES[c][0], im.CASES[c][1], sens)
+                    for c, sens in declenchees]
+    return []
+
+
+def _regles_texte(regles: list[tuple[str, int, int]], sens: int) -> str:
+    """« rejet 15·30 ↓, combinée 15 ↓ — dans son sens » ou « aucune »."""
+    if not regles:
+        return "aucune règle"
+    groupes: dict[tuple[str, int], list[int]] = {}
+    for regle, fenetre, s in regles:
+        if regle != "combinee":
+            groupes.setdefault((regle, s), []).append(fenetre)
+    if not groupes:
+        return "aucune règle"
+    morceaux = [f"{regle} {'·'.join(map(str, sorted(f)))} "
+                f"{'↑' if s == CALL else '↓'}"
+                for (regle, s), f in sorted(groupes.items())]
+    sens_code = {s for (_, s) in groupes}
+    accord = ("dans son sens" if sens_code == {sens} else
+              "contre lui" if sens_code == {-sens} else "partagé")
+    return ", ".join(morceaux) + f" — {accord}"
 
 
 def evaluer(t: Trade, marche: Marche, fuseau: tzinfo,
@@ -452,15 +564,19 @@ AIDE = (
     "• « fuseau » : celui de l'écran où l'heure a été lue (UTC+3, -5, "
     "Europe/Paris…). Sans lui, je le retrouve grâce aux prix d'entrée (il en "
     "faut au moins 3) ; sinon je prends l'heure d'Haïti.\n"
+    "• « date inconnue » : je cherche le jour dans nos ticks depuis le "
+    "06/10, grâce aux prix d'entrée (au moins 3), et je dis pour chaque "
+    "trade si le code de /imitation avait un signal à ce moment.\n"
     "• Plus il y a de trades, plus le verdict est solide : 100 au moins, 300 "
     "idéalement.")
 
 
 def verifier(conn, argument: str, *, maintenant: float | None = None,
-             fuseau_defaut: tzinfo | None = None
+             fuseau_defaut: tzinfo | None = None, secours=None
              ) -> tuple[str, list[tuple[bytes, str, str]]]:
-    """(rapport, fichiers) pour les trades du message. `conn` est en lecture
-    seule."""
+    """(rapport, fichiers) pour les trades du message. `conn` (l'active) et
+    `secours` (l'archive, lue pour un jour que l'active n'a plus) sont en
+    lecture seule."""
     import time
     maintenant = time.time() if maintenant is None else maintenant
     fuseau_defaut = fuseau_defaut or timebase.fuseau_affichage()
@@ -469,8 +585,12 @@ def verifier(conn, argument: str, *, maintenant: float | None = None,
     trades, erreurs, donne = lire(argument, ici)
     if not trades and not erreurs:
         return AIDE, []
-    marche = Marche(conn)
-    if donne is not None:
+    marche = Marche(conn, secours)
+    jour_trouve = True
+    if cherche_le_jour(argument):
+        fuseau, origine, jour_trouve = _chercher_le_jour(
+            trades, marche, donne, ici)
+    elif donne is not None:
         fuseau, origine = donne[0], f"{donne[1]} (donné)"
     else:
         trouve = retrouver_fuseau(trades, marche)
@@ -492,11 +612,54 @@ def verifier(conn, argument: str, *, maintenant: float | None = None,
                             f"(meilleur écart médian {ecart} pip)")
     for t in sorted(trades, key=lambda t: (t.paire, _utc_ms(t.local,
                                                              fuseau))):
+        if not jour_trouve:
+            t.statut = "jour introuvable"
+            continue
         marche.oublier_avant(t.paire, _utc_ms(t.local, fuseau) // 1000
                              - 86400)
         evaluer(t, marche, fuseau, int(maintenant * 1000))
+        if t.issue is not None:
+            t.regles = regles_du_code(t, marche)
     b = bilan(trades)
     return texte(trades, erreurs, b, origine), fichiers(trades, erreurs)
+
+
+def _chercher_le_jour(trades: list[Trade], marche: Marche, donne, ici
+                      ) -> tuple[tzinfo, str, bool]:
+    """(fuseau, texte d'origine, trouvé) ; les trades reçoivent le jour
+    retrouvé. Sans fuseau donné, chaque demi-heure de −12 h à +14 h est
+    essayée avec chaque jour."""
+    fuseaux = ([(None, donne[0])] if donne is not None else
+               [(d, timezone(timedelta(hours=d))) for d in DECALAGES])
+    premier = datetime.fromtimestamp(DEBUT_RECHERCHE, timezone.utc).date()
+    jours = [premier + timedelta(days=k - 1)
+             for k in range((ici.date() - premier).days + 2)]
+    classement = retrouver_le_jour(trades, marche, fuseaux, jours)
+    if not classement:
+        return (fuseaux[0][1], "⚠ jour introuvable : il faut au moins 3 "
+                "prix d'entrée comparables à nos ticks", False)
+    ecart, jour, k, n = classement[0]
+    autres = [c for c in classement if c[1] != jour]
+    suivant = (f" ; le jour suivant le plus proche, le {autres[0][1]:%d/%m},"
+               f" est à {_pips(autres[0][0])} pip" if autres else "")
+    decalage, fuseau = fuseaux[k]
+    nom = (donne[1] if donne is not None else
+           "UTC" + _decalage_texte(timedelta(hours=decalage)))
+    if ecart > ECART_MAX_JOUR_PIPS:
+        return (fuseau, f"⚠ jour introuvable dans nos ticks depuis le "
+                f"{premier:%d/%m} : le meilleur, le {jour:%d/%m} ({nom}), est à "
+                f"{_pips(ecart)} pip en médiane sur {n} prix{suivant}. La "
+                "scène est sans doute antérieure, ou ses prix ne sont pas "
+                "ceux de notre flux", False)
+    for t in trades:
+        t.local = datetime.combine(jour, t.local.time())
+    return (fuseau, f"{nom}{' (donné)' if donne is not None else ''} ; jour "
+            f"retrouvé : le {jour:%d/%m/%Y}, à {_pips(ecart)} pip en médiane "
+            f"sur {n} prix{suivant}", True)
+
+
+def _pips(x: float) -> str:
+    return f"{x:.1f}".replace(".", ",")
 
 
 def texte(trades: list[Trade], erreurs, b: dict, origine: str) -> str:
@@ -534,6 +697,18 @@ def texte(trades: list[Trade], erreurs, b: dict, origine: str) -> str:
             morceaux.append(
                 f"⚠ {b['a_la_minute']} heure(s) sans les secondes : prises "
                 "au début de la minute, le résultat est alors approximatif.")
+    vus = [t for t in trades if t.regles is not None]
+    if vus:
+        avec = [t for t in vus if any(r != "combinee"
+                                      for r, _, _ in t.regles)]
+        dans = [t for t in avec
+                if {s for r, _, s in t.regles if r != "combinee"}
+                == {t.sens}]
+        morceaux.append(
+            f"<b>Ses entrées et le code</b> (/imitation, à la dernière "
+            f"bougie close avant l'entrée) : le code avait un signal à "
+            f"{len(avec)} de ses {len(vus)} entrées jugées, dans son sens "
+            f"pour {len(dans)}.")
     morceaux.append("<b>Détail</b> :" if trades else "")
     for t in trades[:MAX_DETAIL]:
         quand = t.local.strftime("%d/%m %H:%M:%S" if t.secondes
@@ -549,6 +724,8 @@ def texte(trades: list[Trade], erreurs, b: dict, origine: str) -> str:
                    f"{_prix(t.sortie[1], t.pip)} {marque}")
             if t.annonce is not None and t.annonce != t.issue:
                 fin += " (annoncé autrement)"
+        if t.regles is not None:
+            fin += f" ; code : {_regles_texte(t.regles, t.sens)}"
         paire = html.escape(t.paire, quote=False)
         morceaux.append(f"• L{t.ligne} {quand} {paire} {sens} {duree} : "
                         f"{fin}")
@@ -567,7 +744,7 @@ def texte(trades: list[Trade], erreurs, b: dict, origine: str) -> str:
 COLONNES = ("ligne", "texte", "paire", "sens", "heure_ecran", "utc",
             "duree_sec", "prix_annonce", "prix_entree", "ecart_pips",
             "prix_sortie", "issue", "resultat_annonce", "conforme",
-            "payout_flux", "statut")
+            "payout_flux", "regles_du_code", "statut")
 
 
 def fichiers(trades: list[Trade], erreurs) -> list[tuple[bytes, str, str]]:
@@ -591,6 +768,8 @@ def fichiers(trades: list[Trade], erreurs) -> list[tuple[bytes, str, str]]:
             "conforme": "" if t.annonce is None or t.issue is None else
             int(t.annonce == t.issue),
             "payout_flux": "" if t.payout is None else f"{t.payout:.0f}",
+            "regles_du_code": "" if t.regles is None else
+            _regles_texte(t.regles, t.sens),
             "statut": t.statut})
     for numero, brut, raison in erreurs:
         lignes.append({"ligne": numero, "texte": brut,

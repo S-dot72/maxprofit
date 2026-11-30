@@ -1235,11 +1235,20 @@ def _verifier(chemin, course, argument: str = "", environ=None,
               ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
     """`/verifier` suivi de trades OTC, un par ligne : les rejoue sur nos
     ticks réels, en LECTURE SEULE sur la base active (les heures récentes
-    n'y manquent pas, et il n'en faut que quelques minutes par trade)."""
+    n'y manquent pas) et sur l'archive ou la relève, pour un jour que
+    l'active n'a plus."""
     from maxprofit.live import verification as vf
+    environ = os.environ if environ is None else environ
+    if not _base_de_lecture(environ)[0]:
+        return _sur_la_releve(
+            chemin, True, "🔎", "verifier", "Vérification des trades",
+            lambda lue, active, nom: vf.verifier(lue, argument),
+            environ, ouvrir_url)
     return _sur_la_releve(
-        chemin, True, "🔎", "verifier", "Vérification des trades",
-        lambda lue, active, nom: vf.verifier(lue, argument),
+        chemin, False, "🔎", "verifier", "Vérification des trades",
+        lambda lue, active, nom: vf.verifier(
+            active if active is not None else lue, argument,
+            secours=lue if active is not None else None),
         environ, ouvrir_url)
 
 

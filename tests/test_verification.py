@@ -324,3 +324,102 @@ def test_le_service_et_la_commande(monkeypatch, base, tmp_path):
     textes = [t for _, t in client.envoyes]
     assert "🔎 rapport" in textes
     assert any("déjà en cours" in t for t in textes)
+
+
+# --------------------------------------------------------------------------- #
+# « date inconnue », l'archive, et les règles du code à l'entrée (30/11)
+# --------------------------------------------------------------------------- #
+
+JOUR = DEBUT // 86400 * 86400
+HEURE = DEBUT - JOUR                       # 12 h UTC
+
+
+def prix_du_jour(t: int) -> float:
+    """Un niveau propre à chaque jour (10 pips de plus par jour), qui monte
+    de 0,2 pip par seconde : une seule journée colle à des prix donnés."""
+    jour = (t - JOUR) // 86400
+    seconde = (t - JOUR) % 86400 - HEURE
+    return round(1.10000 + 0.0010 * jour + 0.00002 * seconde, 5)
+
+
+def _base_jours(chemin: Path, jours=(-3, -2, -1, 0), minutes=60,
+                prix=prix_du_jour) -> Path:
+    conn = open_read_write(chemin)
+    w = MarketWriter(conn)
+    for j in jours:
+        for k in range(minutes):
+            m = JOUR + 86400 * j + HEURE + 60 * k
+            w.insert_tick_paths([encoder([Tick(PAIRE, (m + s) * 1000,
+                                               prix(m + s))
+                                          for s in range(0, 60, 2)])])
+    conn.execute("INSERT INTO payouts (ts_sec, pair, payout_pct, is_open) "
+                 "VALUES (?,?,?,1)", (JOUR - 5 * 86400, PAIRE, 92))
+    conn.commit()
+    conn.close()
+    return chemin
+
+
+def _lignes_du_jour(jour: int, avec_fuseau: bool = True) -> str:
+    """Quatre trades à l'heure UTC+3, avec les prix du jour `jour`, sans
+    date."""
+    lignes = ["date inconnue"] + (["fuseau UTC+3"] if avec_fuseau else [])
+    for k in (5, 15, 25, 35):
+        t = JOUR + 86400 * jour + HEURE + 60 * k + 10
+        heure = datetime.fromtimestamp(t, timezone.utc).astimezone(UTC3)
+        lignes.append(f"EURUSD CALL {heure:%H:%M:%S} 1min "
+                      f"{prix_du_jour(t):.5f}")
+    return "\n".join(lignes)
+
+
+def test_le_jour_est_retrouve_grace_aux_prix(tmp_path):
+    base = _base_jours(tmp_path / "active.db")
+    for avec_fuseau in (True, False):
+        texte, fichiers = _verifier(base, _lignes_du_jour(-2, avec_fuseau))
+        jour = datetime.fromtimestamp(JOUR - 2 * 86400, timezone.utc)
+        assert f"jour retrouvé : le {jour:%d/%m/%Y}" in texte, texte
+        assert "UTC+3" in texte
+        assert "gagnés 4" in texte, "le prix monte : les CALL gagnent"
+        assert "jour suivant le plus proche" in texte
+
+
+def test_un_jour_introuvable_ne_juge_rien(tmp_path):
+    base = _base_jours(tmp_path / "active.db")
+    texte, _ = _verifier(base, _lignes_du_jour(-2).replace("1.1", "1.3"))
+    assert "jour introuvable dans nos ticks" in texte
+    assert "Jugés" not in texte
+    assert texte.count("non jugé : jour introuvable") == 4
+
+
+def test_un_jour_que_l_active_n_a_plus_se_lit_sur_l_archive(tmp_path):
+    archive = _base_jours(tmp_path / "archive.db")
+    active = _base_jours(tmp_path / "active.db", jours=(0,))
+    a, r = open_read_only(active), open_read_only(archive)
+    try:
+        texte, _ = vf.verifier(a, _lignes_du_jour(-2), maintenant=MAINTENANT,
+                               secours=r)
+        seule, _ = vf.verifier(a, _lignes_du_jour(-2), maintenant=MAINTENANT)
+    finally:
+        a.close()
+        r.close()
+    assert "gagnés 4" in texte
+    assert "jour introuvable" in seule
+
+
+def test_le_rapport_dit_si_le_code_voyait_son_entree(tmp_path):
+    """130 minutes à plat, puis une bougie qui casse le plus haut : à la
+    minute suivante, son CALL est un signal « cassure » du code, dans son
+    sens."""
+    def prix(t):
+        k = (t - JOUR - HEURE) // 60
+        return 1.10000 if k < 130 else 1.10100
+    base = _base_jours(tmp_path / "active.db", jours=(0,), minutes=140,
+                       prix=prix)
+    t = JOUR + HEURE + 60 * 131 + 2
+    heure = datetime.fromtimestamp(t, timezone.utc).astimezone(UTC3)
+    texte, fichiers = _verifier(
+        base, f"fuseau UTC+3\nEURUSD CALL {heure:%d/%m/%Y %H:%M:%S} 1min")
+    assert "code : cassure 15·30·60 ↑ — dans son sens" in texte, texte
+    assert ("le code avait un signal à 1 de ses 1 entrées jugées, dans son "
+            "sens pour 1") in texte
+    contenu = fichiers[0][0].decode("utf-8")
+    assert "regles_du_code" in contenu and "cassure 15·30·60" in contenu
