@@ -319,3 +319,76 @@ def test_un_refus_DISK_FULL_a_l_ecriture_declenche_la_bascule(monkeypatch):
         "could not extend file because project size limit (1024 MB) has "
         "been exceeded"), "u1")
     assert vus == ["u1"]
+
+
+# --- la base neuve et la base pleine (30/11) -----------------------------------
+
+def test_une_base_NEUVE_ne_recoit_que_les_derniers_jours(deux_bases):
+    """L'historique entier (856 Mo le 27/11) remplirait une base gratuite de
+    1 Go dès sa première passe : les grandes séries n'y versent que leurs
+    derniers jours ; les ordres et l'uptime, tout. Les passes suivantes
+    reprennent au fil de l'eau."""
+    from maxprofit.store.pool import FENETRE_NEUVE_SEC
+    active, releve = deux_bases
+    debut = 1790000040
+    jours = [debut + 86400 * k for k in range(10)]
+    for ts in jours:
+        _bougie(active, ts)
+        _ordre(active, ts * 1000)
+        active.execute("INSERT INTO uptime (ts_sec, n_pairs) VALUES (?, 20)",
+                       (ts,))
+        active.execute("INSERT INTO payouts (ts_sec, pair, payout_pct, "
+                       "is_open) VALUES (?, 'EURUSD_otc', 92, 1)", (ts,))
+        active.execute("INSERT INTO tick_paths (pair, minute_sec, n_ticks, "
+                       "echelle, chemin) VALUES ('EURUSD_otc', ?, 1, 5, ?)",
+                       (ts // 60 * 60, b"x"))
+    synchroniser(active, releve, journal=lambda *_: None)
+    gardes = [ts for ts in jours if ts >= jours[-1] - FENETRE_NEUVE_SEC]
+    assert len(gardes) == 8
+    for table, colonne in (("candles", "ts_sec"), ("payouts", "ts_sec"),
+                           ("tick_paths", "minute_sec")):
+        assert sorted(r[0] for r in releve.execute(
+            f"SELECT {colonne} FROM {table}").fetchall()) == [
+            ts // 60 * 60 if table == "tick_paths" else ts for ts in gardes]
+    assert _n(releve, "executions") == 10 and _n(releve, "uptime") == 10
+    _bougie(active, jours[-1] + 60)
+    synchroniser(active, releve, journal=lambda *_: None)
+    assert _n(releve, "candles") == 9, "la suite, sans rien de plus ancien"
+
+
+def test_une_base_PLEINE_garde_la_main_tant_que_la_neuve_n_est_pas_a_jour():
+    """Sans cela, une base neuve encore vide deviendrait l'active au premier
+    redémarrage après les 950 Mo, et la course repartirait sans son état."""
+    pleine = EtatBase("P", "p", False, quota_epuise=True,
+                      derniere_ts=100_000, raison="pleine (960 Mo)")
+    vieille = EtatBase("W", "w", False, quota_epuise=True,
+                       derniere_ts=50_000, raison="pleine (1024 Mo)")
+    vide = EtatBase("N", "n", True, derniere_ts=None)
+    assert choisir([vieille, pleine, vide]) == (pleine, vide)
+    en_retard = EtatBase("N", "n", True, derniere_ts=100_000 - 3601)
+    assert choisir([pleine, en_retard]) == (pleine, en_retard)
+    a_jour = EtatBase("N", "n", True, derniere_ts=100_000 - 1200)
+    assert choisir([pleine, a_jour]) == (a_jour, None)
+    assert choisir([vieille, pleine]) == (pleine, None)
+    # Une base bloquée par le quota de calcul reste écartée.
+    epuisee = EtatBase("Q", "q", False, quota_epuise=True,
+                       derniere_ts=200_000)
+    assert choisir([epuisee, a_jour]) == (a_jour, None)
+
+
+def test_au_demarrage_la_neuve_suit_la_pleine_puis_prend_la_main():
+    env = {"DATABASE_URL": U.format("pleine"),
+           "DATABASE_URL_NEUVE": U.format("neuve")}
+    neuve = {"ts": None}
+
+    def sonde(nom, url):
+        if "pleine" in url:
+            return EtatBase(nom, url, False, quota_epuise=True,
+                            derniere_ts=100_000, raison="pleine (960 Mo)")
+        return EtatBase(nom, url, True, derniere_ts=neuve["ts"])
+    choisir_au_demarrage(env, sonde)
+    assert env["DATABASE_URL"] == U.format("pleine")
+    assert env[ENV_RELEVE] == U.format("neuve")
+    neuve["ts"] = 100_000 - 600                 # la relève a été synchronisée
+    choisir_au_demarrage(env, sonde)
+    assert env["DATABASE_URL"] == U.format("neuve") and ENV_RELEVE not in env
