@@ -579,13 +579,7 @@ def _lire_paire(nom: str, debut: int, fin: int, base_de, lue,
         return changements[k][1] if k >= 0 else None
 
     def charger(jour: int):
-        if jour * 86400 >= fin or (jour + 1) * 86400 <= debut:
-            return {}
-        return {int(r[0]): (int(r[1]), int(r[2]), bytes(r[3]))
-                for r in base_de("tick_paths", nom, jour).execute(
-                    en.SQL_CHEMINS, (nom, jour * 86400,
-                                     min(fin, (jour + 1) * 86400)))
-                .fetchall()}
+        return en.chemins_du_jour(base_de, nom, jour, fin, debut, compte)
     return nv.SerieU(bougies, 60), payout_a, en.Ticks(charger)
 
 
@@ -703,6 +697,7 @@ def _essai(lue_brute, active_brute, nom_lecture, fin, respirer, t0,
         jugees = sum(nb for (_, _, st), nb in cumuls.statuts.items()
                      if st == JUGEE)
         suite = (f"Bougies lues : {en._entier(len_bougies(cumuls))} ; "
+                 f"{jours_de_ticks(cumuls)} ; "
                  f"décisions jugées (toutes cases) : {en._entier(jugees)} ; "
                  f"cases, séances, rapport et fichiers : passés "
                  f"({tailles // 1024} Kio de fichiers, jetés).")
@@ -751,6 +746,18 @@ def len_bougies(cumuls: Cumuls) -> int:
                if cle == "bougies")
 
 
+def jours_de_ticks(cumuls: Cumuls) -> str:
+    """« jours de ticks lus : N, dont M sans ticks et K relus sur l'autre
+    base » : un jour vide se voit dans le rapport."""
+    d = cumuls.donnees
+    lus = d[("ticks", "jours lus")]
+    vides = d[("ticks", "jours sans ticks")]
+    relus = d[("ticks", "jours relus sur l'autre base")]
+    return (f"jours de ticks lus : {en._entier(lus)}, dont "
+            f"{en._entier(vides)} sans ticks et {en._entier(relus)} relus "
+            "sur l'autre base")
+
+
 # --------------------------------------------------------------------------- #
 # Le rapport et les fichiers
 # --------------------------------------------------------------------------- #
@@ -791,8 +798,9 @@ def texte(cumuls: Cumuls, lignes, meta: Mapping) -> str:
         f"paire{'s' if len(paires) > 1 else ''}, du {en._utc(meta['debut'])}"
         f" au {en._utc(fin - 86400)} ; exploration jusqu'au "
         f"{en._utc(meta['separation'] - 86400)}, validation ensuite ; "
-        f"{en._entier(len_bougies(cumuls))} bougies M1. Résumés lus sur "
-        f"l'active : {meta['divergents']}.",
+        f"{en._entier(len_bougies(cumuls))} bougies M1 ; "
+        f"{jours_de_ticks(cumuls)} ; jours lus sur l'active : "
+        f"{meta['divergents']}.",
         "<b>Leur méthode</b> : trades d'une minute (clôture + 2 s → clôture "
         "+ 60 s) autour des plus hauts et plus bas des 15, 30 ou 60 "
         "dernières bougies : repli dans la tendance, rejet d'un niveau, "

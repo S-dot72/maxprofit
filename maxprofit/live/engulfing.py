@@ -1423,9 +1423,14 @@ def etude(lue_brute, active_brute, course=None, *,
 
 
 def _bases(lue_brute, active_brute, nom_lecture, debut, fin):
-    """(lue, active, lecture, résumé lu, divergents, base) : les connexions
-    tracées, leur état de lecture seule, et le routage d'un jour divergent
-    vers l'active."""
+    """(lue, active, lecture, résumé lu, jours lus sur l'active, base) : les
+    connexions tracées, leur état de lecture seule, et le routage d'un jour.
+
+    Un jour dont le résumé diffère entre les deux bases se lit sur celle qui
+    en a le plus de lignes, l'active à égalité : une active amputée de ses
+    vieux jours (une base neuve, après la bascule, n'en garde que 7) ne doit
+    pas vider les études. `base.autre` donne l'autre base, pour relire un
+    jour revenu vide."""
     lue = ConnexionTracee(lue_brute)
     active = (ConnexionTracee(active_brute)
               if active_brute is not None and active_brute is not lue_brute
@@ -1434,16 +1439,52 @@ def _bases(lue_brute, active_brute, nom_lecture, debut, fin):
     if active is not None:
         lecture["active"] = etat_lecture_seule(active)
     resume_lue = resumes(lue, debut, fin)
-    divergents: set = set()
+    sur_l_active: set = set()
     if active is not None:
         resume_active = resumes(active, debut, fin)
-        divergents = {c for c in set(resume_lue) | set(resume_active)
-                      if resume_lue.get(c) != resume_active.get(c)}
+        for c in set(resume_lue) | set(resume_active):
+            a, l = resume_active.get(c), resume_lue.get(c)
+            if a != l and (l is None or (a is not None
+                                         and (a[0] or 0) >= (l[0] or 0))):
+                sur_l_active.add(c)
 
     def base(table: str, nom: str, jour: int):
-        return active if (table, nom, jour) in divergents else lue
+        return active if (table, nom, jour) in sur_l_active else lue
 
-    return lue, active, lecture, resume_lue, divergents, base
+    def autre(table: str, nom: str, jour: int):
+        if active is None:
+            return None
+        return lue if (table, nom, jour) in sur_l_active else active
+
+    base.autre = autre
+    return lue, active, lecture, resume_lue, sur_l_active, base
+
+
+def chemins_du_jour(base_de, nom: str, jour: int, fin: int,
+                    debut: int | None = None,
+                    compte: Counter | None = None) -> dict:
+    """Les chemins de ticks d'une paire-jour (avant `fin`, et pas avant le
+    jour de `debut` s'il est donné), lus sur la base du routage ; s'ils
+    reviennent vides, relus sur l'autre base. `compte` reçoit les jours
+    lus, vides et relus."""
+    if jour * 86400 >= fin or (debut is not None
+                               and (jour + 1) * 86400 <= debut):
+        return {}
+    bornes = (nom, jour * 86400, min(fin, (jour + 1) * 86400))
+    lignes = base_de("tick_paths", nom, jour).execute(
+        SQL_CHEMINS, bornes).fetchall()
+    if not lignes:
+        autre = getattr(base_de, "autre", None)
+        secours = autre("tick_paths", nom, jour) if autre else None
+        if secours is not None:
+            lignes = secours.execute(SQL_CHEMINS, bornes).fetchall()
+            if lignes and compte is not None:
+                compte[("ticks", "jours relus sur l'autre base")] += 1
+    if compte is not None:
+        compte[("ticks", "jours lus")] += 1
+        if not lignes:
+            compte[("ticks", "jours sans ticks")] += 1
+    return {int(r[0]): (int(r[1]), int(r[2]), bytes(r[3])) for r in lignes}
 
 
 def _etude(lue_brute, active_brute, nom_lecture, fin, avec_ticks, respirer,

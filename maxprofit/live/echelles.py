@@ -224,6 +224,7 @@ class Cumuls:
         self.statuts: Counter = Counter()
         self.illisibles = 0
         self.n_decisions = 0
+        self.donnees: Counter = Counter()
 
     def bloc_de(self, paire: str, ts_sec: int) -> int:
         jour = min(self.n_jours - 1, max(0, ts_sec // 86400 - self.jour0))
@@ -366,6 +367,18 @@ def balayer(nom: str, ticks: en.Ticks,
     return n
 
 
+def jours_de_ticks(cumuls: Cumuls) -> str:
+    """« jours de ticks lus : N, dont M sans ticks et K relus sur l'autre
+    base » : un jour vide se voit dans le rapport."""
+    d = cumuls.donnees
+    lus = d[("ticks", "jours lus")]
+    vides = d[("ticks", "jours sans ticks")]
+    relus = d[("ticks", "jours relus sur l'autre base")]
+    return (f"jours de ticks lus : {en._entier(lus)}, dont "
+            f"{en._entier(vides)} sans ticks et {en._entier(relus)} relus "
+            "sur l'autre base")
+
+
 def correlation(c: Sequence[float]) -> float | None:
     n, sx, sy, sxx, syy, sxy = c
     if n < 3:
@@ -502,7 +515,7 @@ def _mesurer_memoire() -> None:
 # --------------------------------------------------------------------------- #
 
 def _sources(nom: str, debut_p: int, fin_p: int, debut: int, fin: int,
-             base_de, lue):
+             base_de, lue, compte: Counter | None = None):
     """(payout_a, ticks) d'une paire : les payouts de [debut_p, fin_p) et le
     dernier d'avant ; les ticks des jours de [debut, fin), chargés jour par
     jour à la demande (rien avant le début de l'étude)."""
@@ -523,13 +536,7 @@ def _sources(nom: str, debut_p: int, fin_p: int, debut: int, fin: int,
         return changements[k][1] if k >= 0 else None
 
     def charger(jour: int):
-        if jour * 86400 >= fin or (jour + 1) * 86400 <= debut:
-            return {}
-        return {int(r[0]): (int(r[1]), int(r[2]), bytes(r[3]))
-                for r in base_de("tick_paths", nom, jour).execute(
-                    en.SQL_CHEMINS, (nom, jour * 86400,
-                                     min(fin, (jour + 1) * 86400)))
-                .fetchall()}
+        return en.chemins_du_jour(base_de, nom, jour, fin, debut, compte)
     return payout_a, en.Ticks(charger)
 
 
@@ -547,7 +554,7 @@ def passer(paires: Sequence[str], debut: int, separation: int, fin: int,
             for nom in paires:
                 _ETAT.update(etape=f"{periode}, paire {nom}", faites=faites)
                 payout_a, ticks = _sources(nom, debut_p, fin_p, debut, fin,
-                                           base_de, lue)
+                                           base_de, lue, cumuls.donnees)
                 balayer(nom, ticks, payout_a, debut_p, fin_p, fin, periode,
                         cumuls, respirer)
                 cumuls.illisibles += ticks.illisibles
@@ -673,7 +680,8 @@ def _essai(lue_brute, active_brute, nom_lecture, fin, respirer, t0,
                           / 1e6)
         suite = (f"Décisions jugées : {en._entier(jugees[EXPLORATION])} le "
                  f"premier jour, {en._entier(jugees[VALIDATION])} le second ; "
-                 f"chemins illisibles : {cumuls.illisibles} ; cases, rapport "
+                 f"chemins illisibles : {cumuls.illisibles} ; "
+                 f"{jours_de_ticks(cumuls)} ; cases, rapport "
                  f"et fichiers : passés ({tailles // 1024} Kio de fichiers, "
                  "jetés).")
     except Exception as erreur:                          # noqa: BLE001
@@ -759,8 +767,8 @@ def texte(cumuls: Cumuls, lignes, meta: Mapping) -> str:
         f"Décisions jouables jugées aux ticks : "
         f"{en._entier(jugees[EXPLORATION])} en exploration, "
         f"{en._entier(jugees[VALIDATION])} en validation ; chemins "
-        f"illisibles : {cumuls.illisibles} ; résumés lus sur l'active : "
-        f"{meta['divergents']}.",
+        f"illisibles : {cumuls.illisibles} ; {jours_de_ticks(cumuls)} ; "
+        f"jours lus sur l'active : {meta['divergents']}.",
         "<b>Par échelle</b>, la part des continuations, exploration → "
         "validation, pour le dernier mouvement · le grand mouvement · deux "
         "mouvements de même sens ; la part des égalités (perdues dans les "

@@ -976,13 +976,8 @@ def _lire_paire(nom: str, debut: int, fin: int, base_de, lue, compte: Counter,
     ticks = None
     if avec_ticks:
         def charger(jour: int):
-            if jour * 86400 >= fin:
-                return {}
-            return {int(r[0]): (int(r[1]), int(r[2]), bytes(r[3]))
-                    for r in base_de("tick_paths", nom, jour).execute(
-                        en.SQL_CHEMINS, (nom, jour * 86400,
-                                         min(fin, (jour + 1) * 86400)))
-                    .fetchall()}
+            return en.chemins_du_jour(base_de, nom, jour, fin,
+                                      compte=compte)
         ticks = en.Ticks(charger)
     n_bougies = len(bougies)
     ajoutees = paire(nom, bougies, fin, ticks, payout_a, decisions, respirer)
