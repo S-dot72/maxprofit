@@ -271,7 +271,10 @@ class Apprenti:
             # ne bouge plus.
             ancienne_confirmation=(
                 ((getattr(ancien, "laboratoire", None) or {})
-                 .get("experiences") or {}).get("confirmation")))
+                 .get("experiences") or {}).get("confirmation")),
+            ancienne_inversion=(
+                ((getattr(ancien, "laboratoire", None) or {})
+                 .get("experiences") or {}).get("inversion")))
         nouveau.laboratoire["experiences"]["persistance"] = {
             **persistance.resultat(), "fin": fin}
         # L'audit : son résumé est gardé avec le laboratoire ; les signaux
@@ -401,7 +404,7 @@ class Apprenti:
 
 #: Version du contenu des expériences. La changer force un rejeu au
 #: démarrage suivant, au lieu d'attendre le rejeu quotidien.
-VERSION_EXPERIENCES = 18
+VERSION_EXPERIENCES = 19
 
 
 def _avec_zone_confirmee(laboratoire) -> bool:

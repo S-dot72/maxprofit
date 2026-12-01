@@ -184,13 +184,14 @@ def experiences(exemples: Sequence[Exemple],
                 en_direct: Callable[[Exemple], bool],
                 fenetre: int = 3, echeance_sec: int = 900,
                 jours_collectes: Callable[[int, int], float] | None = None,
-                ancienne_confirmation: Mapping | None = None) -> dict:
+                ancienne_confirmation: Mapping | None = None,
+                ancienne_inversion: Mapping | None = None) -> dict:
     """La référence et ses expériences. `exemples` : ZoneH1 rejouée ;
     `en_direct` : la règle de l'heure en cours ; `fenetre` : la
     confirmation M1 de la course (1 = bougie suivante, 2 ou 3) ;
     `jours_collectes(debut, fin)` : les jours de collecte réelle, qui
     servent aux débits « par jour » (sinon, des jours de calendrier) ;
-    `ancienne_confirmation` : la confirmation des filtres du rejeu
+    `ancienne_confirmation`, `ancienne_inversion` : les épreuves du rejeu
     précédent, dont le verdict, une fois rendu, ne bouge plus."""
     joues = sorted(confirmes(exemples, fenetre), key=lambda e: e.ts_sec)
     base = [e for e in joues if en_direct(e)]
@@ -294,6 +295,7 @@ def experiences(exemples: Sequence[Exemple],
                              "verdict": _juger(c, ref)}
     sortie["mouvement"] = _mouvement(base)
     sortie["confirmation"] = confirmation_filtres(base, ancienne_confirmation)
+    sortie["inversion"] = confirmation_inversion(base, ancienne_inversion)
 
     for seuil in SEUILS_ELAN:
         garde = [e for e in base if e.contexte.get("elan_30m", 0.0) >= seuil]
@@ -532,6 +534,179 @@ def texte_confirmation(c: Mapping | None) -> str:
     return "\n".join(lignes)
 
 
+# --------------------------------------------------------------------------- #
+# L'inversion des contextes perdants, pré-inscrite le 01/12
+# --------------------------------------------------------------------------- #
+
+#: Le protocole figé : `docs/preinscription_inversion.json`, poussé avant ce
+#: code.
+PARAMETRES_INVERSION: dict[str, Any] = json.loads(r"""
+{
+  "objet": "L'idée du 01/12 : « convertir ces pertes ». Dans les contextes où la référence perd le plus, c'est-à-dire les entrées que les filtres F1 à F4 (gel c009b27d) écartent, jouer le sens INVERSE de la course. Sur les jours récents du rapport du 01/12, ces entrées gagnaient 43,4 % (F1) et 43,3 % (F2) ; inversées, 56,6 % et 56,7 %, au-dessus du point mort. Mais ces taux viennent de 113 et 127 entrées (± 9 points). L'élan des 30 minutes montre le piège : son pire tiers gagnait 40,0 % sur les anciens jours (60 % inversé) et 52,6 % sur les récents (47,4 % inversé, perdant).",
+  "population": "les entrées confirmées rejouées par /experiences : ZoneH1, confirmation M1 jusqu'à 3 bougies après le signal (8f3), règle de l'heure en cours comprise ; issue à l'échéance de la course (15 minutes)",
+  "issue_inversee": "l'entrée inversée est prise au même instant, au même prix et à la même échéance, dans le sens opposé : elle gagne quand l'entrée de la course perd. Le rejeu n'a pas d'égalités (une égalité n'y est pas un exemple), donc l'inverse d'un gain est une perte et réciproquement",
+  "donnees": {
+    "debut_utc": "2026-12-01T00:00:00Z",
+    "fin_utc": "2026-12-30T00:00:00Z",
+    "remarque": "les mêmes entrées neuves que la confirmation des filtres ; au moment de ce gel, aucun de leurs taux n'avait été affiché ni calculé"
+  },
+  "inversions": {
+    "I1": {
+      "libelle": "à l'inverse quand la bougie d'entrée fait de 1,02 à 1,36 fois la médiane des 15 précédentes (les entrées que F1 écarte)",
+      "contexte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36}]
+    },
+    "I2": {
+      "libelle": "à l'inverse quand la série dans le sens du trade a parcouru 1,40 amplitude ou plus (les entrées que F2 écarte)",
+      "contexte": [{"variable": "amplitude_serie", "de": 1.40}]
+    },
+    "I3": {
+      "libelle": "à l'inverse quand les vagues du ZigZag durent 31 minutes ou plus (les entrées que F3 écarte)",
+      "contexte": [{"variable": "rythme_zigzag", "de": 31.0}]
+    },
+    "I4": {
+      "libelle": "à l'inverse dans l'un ou l'autre des contextes de I1 et I2 (les entrées que F4 écarte)",
+      "contexte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36},
+                   {"variable": "amplitude_serie", "de": 1.40}]
+    }
+  },
+  "regle_de_contexte": "une entrée est dans le contexte dès qu'une de ses conditions est remplie : de ≤ valeur < a, ou valeur ≥ de quand il n'y a pas de borne a. Une entrée sans la variable n'y est pas",
+  "unite": "l'entrée confirmée, dans l'ordre chronologique ; incertitude par bootstrap des blocs paire × jour",
+  "regard": {
+    "quand": "un seul regard, au premier rejeu dont les entrées atteignent le 30/12 00:00 UTC, sur toutes les entrées du 01/12 00:00 au 30/12 00:00 UTC présentes au rejeu (environ 870 à 1 100)",
+    "entrees_minimum": 300,
+    "si_trop_peu": "moins de 300 entrées : l'épreuve est non concluante",
+    "avant": "la commande dit combien d'entrées sont acquises, et combien tombent dans chaque contexte, sans aucun taux",
+    "tirages": 10000,
+    "graine": 7,
+    "test": "pour chaque inversion, p = part des tirages (blocs paire × jour) où le taux des entrées inversées ne dépasse pas 52,0833 % ; Benjamini-Hochberg à 10 % sur les quatre inversions",
+    "q": 0.10,
+    "seuil_de_rentabilite": 0.5208333333333334,
+    "confirmee": "p retenu par Benjamini-Hochberg : l'inversion gagne plus que le point mort sur des entrées jamais vues. Elle devient candidate pour la course en démo, sur l'accord de l'utilisateur",
+    "sinon": "non confirmée : l'inversion est abandonnée, et ses coupes ne se rechoisissent pas"
+  },
+  "puissance": "pour un contexte qui réunit un tiers des entrées (I1 à I3), environ 34 à 52 % de chances de confirmer un vrai taux inversé de 56,6 %, et 78 à 92 % pour 60 % ; pour la réunion I4 (environ 55 % des entrées), 50 à 73 % pour 56,6 % et 94 à 99 % pour 60 %. Un vrai taux inversé de 54 % ou moins passerait le plus souvent inaperçu",
+  "interdits": [
+    "aucune écriture en base",
+    "la course, la collecte, la stratégie, les entrées et les échéances ne changent pas",
+    "aucun argent réel ; aucune inversion n'entre dans la course avant sa confirmation, et jamais sans l'accord de l'utilisateur",
+    "aucune coupe ne se rechoisit après le gel, et aucune inversion ne s'ajoute à cette épreuve"
+  ]
+}
+""")
+EMPREINTE_INVERSION = (
+    "038f39674423c286fb888c4000b4cbb349135eb43effefbd00878778701b36fe")
+
+
+def _p_contre_seuil(blocs: Sequence[tuple[int, int]], seuil: float,
+                    tirages: int, graine: int) -> float:
+    """Part des tirages de blocs (avec remise) où le taux ne dépasse pas
+    `seuil`. `blocs` : (entrées, gagnées) par paire × jour ; sans bloc,
+    1."""
+    if not blocs:
+        return 1.0
+    rng = random.Random(graine)
+    k = len(blocs)
+    contre = 0
+    for _ in range(tirages):
+        n = g = 0
+        for a, b in rng.choices(blocs, k=k):
+            n += a
+            g += b
+        if g / n <= seuil:              # chaque bloc compte ≥ 1 entrée
+            contre += 1
+    return contre / tirages
+
+
+def confirmation_inversion(base: Sequence[Exemple],
+                           ancienne: Mapping | None = None) -> dict:
+    """Les inversions pré-inscrites le 01/12 : dans chaque contexte, le sens
+    opposé à la course, jugé une seule fois, au rejeu qui atteint la fin de
+    la période. Avant : des comptes, aucun taux."""
+    try:
+        em.exiger_le_gel(PARAMETRES_INVERSION, EMPREINTE_INVERSION)
+    except ValueError as erreur:
+        return {"erreur": str(erreur)}
+    if (isinstance(ancienne, Mapping) and ancienne.get("verdicts")
+            and ancienne.get("empreinte") == EMPREINTE_INVERSION):
+        return dict(ancienne)
+    p = PARAMETRES_INVERSION
+    r = p["regard"]
+    debut = _instant(p["donnees"]["debut_utc"])
+    fin = _instant(p["donnees"]["fin_utc"])
+    neuves = [e for e in base if e.ts_sec >= debut]
+    acquises = [e for e in neuves if e.ts_sec < fin]
+    inversions = p["inversions"]
+    sortie: dict = {
+        "empreinte": EMPREINTE_INVERSION, "debut": debut, "fin": fin,
+        "n": len(acquises),
+        "dans_le_contexte": {nom: sum(ecartee(e.contexte, i["contexte"])
+                                      for e in acquises)
+                             for nom, i in inversions.items()},
+    }
+    if not neuves or max(e.ts_sec for e in neuves) < fin:
+        return sortie                       # aucun taux avant le regard
+    if len(acquises) < r["entrees_minimum"]:
+        sortie["verdicts"] = {"non_concluante": True}
+        return sortie
+    ps, comptes = {}, {}
+    for nom, i in inversions.items():
+        blocs: dict[tuple[str, int], list[int]] = {}
+        for e in acquises:
+            if ecartee(e.contexte, i["contexte"]):
+                b = blocs.setdefault((e.pair, e.ts_sec // 86400), [0, 0])
+                b[0] += 1
+                b[1] += int(not e.gagne)    # l'inverse gagne quand elle perd
+        comptes[nom] = [sum(b[0] for b in blocs.values()),
+                        sum(b[1] for b in blocs.values())]
+        ps[nom] = _p_contre_seuil([tuple(b) for b in blocs.values()],
+                                  r["seuil_de_rentabilite"], r["tirages"],
+                                  r["graine"])
+    retenues = benjamini_hochberg(ps, r["q"])
+    sortie["verdicts"] = {
+        nom: {"inversees": comptes[nom], "p": ps[nom],
+              "confirmee": nom in retenues and comptes[nom][0] > 0
+              and comptes[nom][1] / comptes[nom][0]
+              > r["seuil_de_rentabilite"]}
+        for nom in inversions}
+    return sortie
+
+
+def texte_inversion(c: Mapping | None) -> str:
+    """La section de /experiences : des comptes avant le regard du 30/12,
+    les verdicts après."""
+    if not c:
+        return ""
+    if c.get("erreur"):
+        return (f"⚠ <b>Inversion des contextes perdants</b> fermée : "
+                f"{c['erreur']}.")
+    import time
+    jour = lambda ts: time.strftime("%d/%m", time.gmtime(ts))  # noqa: E731
+    inversions = PARAMETRES_INVERSION["inversions"]
+    tete = (f"<b>Inversion des contextes perdants</b> (gel "
+            f"{c['empreinte'][:8]}…, entrées du {jour(c['debut'])} au "
+            f"{jour(c['fin'])}, que personne n'a vues)")
+    v = c.get("verdicts")
+    if not v:
+        dans = " · ".join(f"{nom} {k}"
+                          for nom, k in c["dans_le_contexte"].items())
+        return (f"{tete} : {c['n']} entrées acquises. Dans chaque contexte : "
+                f"{dans}. Aucun taux avant le regard du {jour(c['fin'])}.")
+    if v.get("non_concluante"):
+        return f"{tete} : non concluante, {c['n']} entrées seulement."
+    lignes = [f"{tete} : regard sur {c['n']} entrées, seuil "
+              f"{_pct(PARAMETRES_INVERSION['regard']['seuil_de_rentabilite'])}"
+              f"."]
+    for nom, x in v.items():
+        n, g = x["inversees"]
+        verdict = ("✅ confirmée : candidate pour la course en démo, sur "
+                   "votre accord" if x["confirmee"] else
+                   "❌ non confirmée : abandonnée")
+        lignes.append(f"  {nom} {inversions[nom]['libelle']} : inversées "
+                      f"{_pct(_taux(n, g))} sur {n} · p {x['p']:.3f} → "
+                      f"{verdict}")
+    return "\n".join(lignes)
+
+
 def _mouvement(base: Sequence[Exemple]) -> dict:
     """Le temps du mouvement après l'entrée (MFE/MAE, minute du meilleur
     moment), gagnants et perdants à part. Décrit, ne filtre pas."""
@@ -722,9 +897,10 @@ def texte(resultat: Mapping | None) -> str:
         f"{s['attendues']['3']}), 4+ : {s['vues']['4']} (hasard "
         f"{s['attendues']['4']})",
     ]
-    confirmation = texte_confirmation(resultat.get("confirmation"))
-    if confirmation:
-        lignes += ["", confirmation]
+    for section in (texte_confirmation(resultat.get("confirmation")),
+                    texte_inversion(resultat.get("inversion"))):
+        if section:
+            lignes += ["", section]
     if resultat.get("echeances"):
         lignes += ["", "<b>Échéance</b> (mêmes entrées, seule la sortie "
                        "change ; ⚠ payout supposé identique) :"]
