@@ -1,0 +1,68 @@
+{
+  "objet": "Tracer de nouvelles zones clés par des règles écrites d'avance, et juger chacune dans les deux sens, rebond et cassure : une zone où le marché s'est attardé (Z1), ou une zone respectée au moins trois fois (Z2), annonce-t-elle la suite au-delà du point mort de 52,0833 %, hors échantillon ?",
+  "demande": "01/12 : « Il y a la question de comment traces nos nouvelles zones clés comment tu comptes t'y prendre », puis l'accord sur Z1 et Z2 ; et, la veille, « on peut augmenter nos gains en convertissant ces pertes » : une zone qui perd en rebond se joue en cassure, si sa perte se répète",
+  "deja_essaye": "ZoneH1 et ses variantes, la zone inversée, la prise de liquidité, les chiffres ronds (/classiques F5), les douze niveaux de /niveaux, les niveaux évidents (en cours sur les ordres réels) et les niveaux des vidéos (/imitation) : aucun n'a battu le point mort sur des jours jamais vus. Z1 et Z2 reposent sur d'autres idées que la pique de deux bougies",
+  "donnees": {
+    "bougies": "candles M1 complètes, lues sur la relève (ou l'archive) ; un jour divergent est lu sur la base qui en a le plus de lignes",
+    "ticks": "tick_paths, mêmes règles ; un jour vide est relu sur l'autre base",
+    "payouts": "payouts (points de changement), mêmes règles",
+    "paires": "toutes les paires qui ont des bougies M1 dans la période",
+    "debut_utc": "2026-10-06T00:00:00Z",
+    "fin_exploration_utc": "2026-11-03T00:00:00Z",
+    "fin_validation": "début du jour UTC du lancement : seuls des jours complets sont lus"
+  },
+  "tolerance_pct": 0.02,
+  "definitions_communes": {
+    "tolerance": "τ(L) = L × 0,02 / 100, la tolérance de ZoneH1 ; la bande d'une zone de niveau L est [L − τ, L + τ]",
+    "touche_respectee": "la bougie i touche la zone L en venant d'en haut si la clôture de i − 1 est strictement au-dessus de L + τ, le bas de i au plus à L + τ, et la clôture de i au moins à L − τ ; en venant d'en bas si la clôture de i − 1 est strictement sous L − τ, le haut de i au moins à L − τ, et la clôture de i au plus à L + τ. Les bougies i − 1 et i se suivent",
+    "plusieurs_zones": "si i touche plusieurs zones d'une même définition, seule compte la plus proche de la clôture de i − 1 (à égalité, la plus basse) ; seule celle-là est consommée (Z2)",
+    "continuite": "les 30 bougies qui finissent en i se suivent",
+    "espacement": "par paire et par définition, deux décisions sont séparées d'au moins 5 minutes : après une décision à la clôture de i, les bougies i + 1 à i + 4 ne décident pas. Une bougie qui ne décide pas, faute d'espacement ou de continuité, ne consomme aucune zone ; une décision non jouable (payout) la consomme"
+  },
+  "Z1": {
+    "idee": "la zone d'acceptation : le prix où le marché a passé le plus de temps",
+    "fenetres_minutes": [240, 1440],
+    "cases_de_prix": "largeur β = 0,02 % de la première clôture de la paire dans la lecture, fixe pour toute la passe ; la case k couvre [k β, (k + 1) β), son niveau est (k + 0,5) β",
+    "profil": "pour la bougie i et la fenêtre H : chaque bougie dont l'ouverture est dans les H minutes qui précèdent i (de ts(i) − 60 H à ts(i) − 60) ajoute 1 à chaque case que touche son étendue [bas, haut] ; la bougie i n'y entre pas",
+    "profil_complet": "au moins 80 % des H minutes ont leur bougie",
+    "noeud": "la case k est un nœud si son compte est au moins celui de chacune des cases k − 3 à k + 3, et au moins 5 % de H (12 pour 4 h, 72 pour 24 h)",
+    "zones": "les nœuds du profil de i, au niveau de leur case"
+  },
+  "Z2": {
+    "idee": "la zone respectée plusieurs fois : au moins trois piques au même prix",
+    "fenetres_pique": [5, 10],
+    "pique": "creux en j : bas de j strictement sous le bas de chacune des w bougies d'avant et des w d'après ; sommet en j : haut strictement au-dessus ; les 2 w + 1 bougies se suivent ; la pique est connue à la clôture de j + w",
+    "grappe": "à la confirmation de la pique P (prix π, bougie j), les piques déjà confirmées, creux et sommets, dont la bougie est dans les 1 440 minutes qui précèdent j et dont le prix est à au plus τ(π) de π : s'il y en a au moins 2, une zone naît au niveau L = moyenne des prix de P et de ces piques",
+    "doublon": "une zone qui naîtrait à au plus τ(L) d'une zone vivante de la même définition ne naît pas",
+    "vie": "la zone est vivante à partir de la bougie j + w + 1 ; elle meurt à sa première décision (une seule par zone), quand le prix la traverse (une clôture hors de sa bande, du côté opposé à la dernière clôture hors de sa bande, en comptant depuis la clôture de j + w), ou quand la bougie a 1 440 minutes de plus que celle de sa naissance (j + w)"
+  },
+  "definitions": ["Z1_4h", "Z1_24h", "Z2_w5", "Z2_w10"],
+  "sens": {
+    "rebond": "venant d'en haut : achat ; venant d'en bas : vente (la zone tient)",
+    "cassure": "le sens opposé (la zone cède)"
+  },
+  "echeances_sec": [60, 300, 900],
+  "execution": {
+    "decision": "à la clôture de la bougie i qui touche la zone",
+    "entree": "dernier tick connu 2 s après la décision, daté de 10 s au plus",
+    "sortie": "dernier tick connu à l'échéance après la décision (1, 5 ou 15 minutes), daté de 10 s au plus",
+    "continuite": "les minutes de l'entrée à la sortie ont leur chemin de ticks",
+    "issue": "hausse si la sortie dépasse strictement l'entrée, baisse si elle est strictement en dessous, égalité sinon ; une égalité est une perte",
+    "jouable": "dernier payout du flux relevé au plus tard à l'entrée ≥ 84",
+    "periode_et_bloc": "ceux du jour UTC de l'entrée ; la dépendance entre décisions voisines est prise en compte par le bootstrap par blocs paire × jour"
+  },
+  "cases": "4 définitions × 3 échéances = 12 cases ; chaque case choisit en exploration entre « rebond » et « cassure » (cassure si elle gagne strictement plus souvent), et garde ce choix en validation",
+  "selection": {
+    "exploration": "jours du 06/10 au 02/11 : une case est retenue si son sens choisi atteint 52,0833 % sur au moins 300 décisions jouables",
+    "validation": "jours du 03/11 à la veille du lancement : chaque case retenue est jugée dans son sens contre 52,0833 %, avec au moins 100 décisions ; p unilatérale du bootstrap par blocs paire × jour (1 000 tirages, graine 7) ; Benjamini-Hochberg à 10 % sur les cases jugées",
+    "verdict": "validée si BH la retient et que son taux dépasse 52,0833 % ; sinon non reproduite",
+    "confirmation": "une case validée n'est pas une stratégie : elle est gelée, puis confirmée sur des jours postérieurs au lancement, avant tout essai en démo"
+  },
+  "rapport": "aucune ventilation par heure ni par paire × heure (la confirmation EURJPY 22 h reste aveugle) ; pour chaque case et chaque période, les taux en rebond et en cassure, le sens choisi, l'IC et le verdict ; combien de cases passeraient l'exploration par pur hasard ; le détail par paire des cases retenues ; les décisions écartées et leur motif ; les données lues",
+  "interdits": [
+    "lecture seule : aucune écriture en base, sortie en CSV seulement",
+    "aucun appel à l'exécution des ordres, aucun changement de la course, de la collecte, de ZoneH1, des échéances ni des configurations",
+    "aucune définition, aucune fenêtre ni aucun réglage ne s'ajoute ou ne se rechoisit après le gel",
+    "aucun argent réel sur une case validée avant sa confirmation, et pas même après sans un essai en démo"
+  ]
+}
