@@ -266,7 +266,12 @@ class Apprenti:
             (lambda e: True) if seuil is None else
             (lambda e: e.contexte.get("mouvement_heure", 0.0) >= -seuil),
             fenetre or 3, strategie.p.expiry_sec,
-            jours_collectes=qualite.jours_collectes)
+            jours_collectes=qualite.jours_collectes,
+            # Le verdict de la confirmation des filtres, une fois rendu,
+            # ne bouge plus.
+            ancienne_confirmation=(
+                ((getattr(ancien, "laboratoire", None) or {})
+                 .get("experiences") or {}).get("confirmation")))
         nouveau.laboratoire["experiences"]["persistance"] = {
             **persistance.resultat(), "fin": fin}
         # L'audit : son résumé est gardé avec le laboratoire ; les signaux
@@ -396,7 +401,7 @@ class Apprenti:
 
 #: Version du contenu des expériences. La changer force un rejeu au
 #: démarrage suivant, au lieu d'attendre le rejeu quotidien.
-VERSION_EXPERIENCES = 17
+VERSION_EXPERIENCES = 18
 
 
 def _avec_zone_confirmee(laboratoire) -> bool:

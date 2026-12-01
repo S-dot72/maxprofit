@@ -270,3 +270,185 @@ def test_le_filtre_combine_et_le_mouvement_sont_rapportes():
     sortie = texte(r)
     assert "EXP-020 E" in sortie and "Temps du mouvement" in sortie
     assert not re.search(r"<(?!/?b>)", sortie)
+
+
+# --------------------------------------------------------------------------- #
+# La confirmation des filtres, pré-inscrite le 01/12
+# --------------------------------------------------------------------------- #
+
+import json                                          # noqa: E402
+from datetime import datetime, timezone              # noqa: E402
+from pathlib import Path                             # noqa: E402
+
+from maxprofit.apprentissage import etude_micro as em  # noqa: E402
+from maxprofit.live import experiences as xp         # noqa: E402
+
+RACINE = Path(__file__).resolve().parents[1]
+DEBUT_GEL = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp())
+LIMITE_GEL = int(datetime(2026, 12, 30, tzinfo=timezone.utc).timestamp())
+
+
+def _neuve(i, gagne, pas=1800, debut=DEBUT_GEL, **ctx):
+    return Exemple(ts_sec=debut + i * pas, pair=f"P{i % 3}_otc",
+                   contexte=ctx, gagne=gagne)
+
+
+def _regard(n=600, pas=1800):
+    """F1 écarte un tiers des entrées, qui gagnent 30 % ; les autres
+    gagnent 60 %. F2 écarte un quart des entrées, au hasard de l'issue ;
+    F3 n'a jamais sa variable."""
+    sortie = []
+    for i in range(n):
+        f1 = i % 3 == 0
+        gagne = (i % 10 < 3) if f1 else (i % 10 < 6)
+        sortie.append(_neuve(
+            i, gagne, pas=pas,
+            taille_bougie=1.2 if f1 else (0.8 if i % 2 else 1.5),
+            amplitude_serie=1.5 if (i // 10) % 4 == 0 else 1.0))
+    return sortie
+
+
+def test_le_gel_des_filtres_tient(monkeypatch):
+    doc = json.loads((RACINE / "docs" / "preinscription_filtres.json")
+                     .read_text(encoding="utf-8"))
+    assert doc == xp.PARAMETRES_FILTRES
+    assert em.empreinte(doc) == xp.EMPREINTE_FILTRES
+    assert xp._instant(doc["donnees"]["debut_utc"]) == DEBUT_GEL
+    autre = json.loads(json.dumps(doc))
+    autre["filtres"]["F1"]["ecarte"][0]["de"] = 1.0
+    monkeypatch.setattr(xp, "PARAMETRES_FILTRES", autre)
+    assert "erreur" in xp.confirmation_filtres(_regard())
+    assert "fermée" in xp.texte_confirmation(xp.confirmation_filtres([]))
+
+
+def test_les_coupes_des_filtres():
+    f = {nom: v["ecarte"] for nom, v in xp.PARAMETRES_FILTRES["filtres"]
+         .items()}
+    assert xp.ecartee({"taille_bougie": 1.02}, f["F1"])
+    assert xp.ecartee({"taille_bougie": 1.3599}, f["F1"])
+    assert not xp.ecartee({"taille_bougie": 1.0199}, f["F1"])
+    assert not xp.ecartee({"taille_bougie": 1.36}, f["F1"])
+    assert xp.ecartee({"amplitude_serie": 1.40}, f["F2"])
+    assert not xp.ecartee({"amplitude_serie": 1.3999}, f["F2"])
+    assert xp.ecartee({"rythme_zigzag": 31.0}, f["F3"])
+    assert not xp.ecartee({"rythme_zigzag": 30.99}, f["F3"])
+    assert xp.ecartee({"taille_bougie": 0.5, "amplitude_serie": 2.0},
+                      f["F4"])
+    assert xp.ecartee({"taille_bougie": 1.1, "amplitude_serie": 0.1},
+                      f["F4"])
+    # Sans la variable, l'entrée est gardée, comme dans /experiences.
+    assert not any(xp.ecartee({}, c) for c in f.values())
+
+
+def test_avant_le_regard_aucun_taux():
+    avant = [_neuve(i, True, debut=DEBUT_GEL - 86400, taille_bougie=1.2)
+             for i in range(40)]
+    neuves = _regard(100)
+    c = xp.confirmation_filtres(avant + neuves)
+    assert c["n"] == 100, "les entrées d'avant le gel n'entrent pas"
+    assert c["ecartees"]["F1"] == 34 and c["ecartees"]["F3"] == 0
+    assert c["ecartees"]["F2"] == 30
+    assert "verdicts" not in c and "reference" not in c
+    assert not any("gagn" in k for k in c), "aucune issue gardée"
+    sortie = xp.texte_confirmation(c)
+    assert "100 entrées acquises sur 600" in sortie
+    assert "Aucun taux avant le regard" in sortie
+    assert "%" not in sortie
+
+
+def test_au_regard_le_filtre_qui_aide_est_confirme():
+    c = xp.confirmation_filtres(_regard())
+    v = c["verdicts"]
+    assert c["reference"][0] == 600
+    assert v["F1"]["confirme"] and v["F1"]["p"] < 0.01
+    assert v["F1"]["ecartees"] == [200, 60]
+    assert not v["F2"]["retenu"], "F2 écarte au hasard de l'issue"
+    assert v["F3"]["p"] == 1.0 and not v["F3"]["retenu"], "rien d'écarté"
+    assert v["F4"]["retenu"]
+    sortie = xp.texte_confirmation(c)
+    assert "F1 sans bougie d'entrée de 1,02 à 1,36" in sortie
+    assert "✅ confirmé" in sortie and "❌ non confirmé" in sortie
+    assert "ça ne prouve pas que la stratégie filtrée gagne" in sortie
+
+
+def test_le_regard_porte_sur_les_600_premieres():
+    entrees = _regard(600) + [_neuve(600 + i, False, taille_bougie=0.8)
+                              for i in range(300)]
+    c = xp.confirmation_filtres(entrees)
+    assert c["n"] == 600 and c["reference"] == [600, 300]
+    assert c["verdicts"]["F1"]["gardees"] == [400, 240]
+
+
+def test_un_filtre_non_retenu_n_est_jamais_confirme():
+    # Tout gagne bien (57 %) : les gardées de F2, qui écarte au hasard de
+    # l'issue, passent le seuil sans que F2 aide.
+    entrees = []
+    for i in range(600):
+        f1 = i % 3 == 0
+        gagne = (i % 10 < 4) if f1 else (i % 10 < 7)
+        entrees.append(_neuve(
+            i, gagne, taille_bougie=1.2 if f1 else 0.8,
+            amplitude_serie=1.5 if (i // 10) % 4 == 0 else 1.0))
+    v = xp.confirmation_filtres(entrees)["verdicts"]["F2"]
+    g = v["gardees"]
+    assert g[1] / g[0] > 0.5208 and not v["retenu"]
+    assert not v["confirme"]
+
+
+def test_un_filtre_retenu_sous_le_seuil_n_est_pas_confirme():
+    # Les gardées gagnent 50 %, les écartées 20 % : le filtre aide, mais la
+    # stratégie filtrée reste sous 52,08 %.
+    entrees = []
+    for i in range(600):
+        f1 = i % 3 == 0
+        gagne = (i % 10 < 2) if f1 else (i % 10 < 5)
+        entrees.append(_neuve(i, gagne, taille_bougie=1.2 if f1 else 0.8))
+    v = xp.confirmation_filtres(entrees)["verdicts"]["F1"]
+    assert v["retenu"] and not v["confirme"]
+
+
+def test_le_verdict_rendu_ne_bouge_plus():
+    rendu = xp.confirmation_filtres(_regard())
+    assert xp.confirmation_filtres(_regard(50), rendu) == rendu
+    # Un verdict d'un autre gel ne compte pas.
+    autre = {**rendu, "empreinte": "0" * 64}
+    assert "verdicts" not in xp.confirmation_filtres(_regard(50), autre)
+
+
+def test_a_la_date_limite_le_regard_porte_sur_les_acquises():
+    pas = (LIMITE_GEL - DEBUT_GEL) // 349 + 1   # la 350e passe la limite
+    c = xp.confirmation_filtres(_regard(400, pas=pas))
+    assert c["n"] == 400 and c["verdicts"]["F1"]["confirme"]
+    pas = (LIMITE_GEL - DEBUT_GEL) // 199 + 1   # 200 entrées à la limite
+    c = xp.confirmation_filtres(_regard(250, pas=pas))
+    assert c["verdicts"] == {"non_concluante": True}
+    assert "non concluante" in xp.texte_confirmation(c)
+
+
+def test_les_experiences_portent_la_confirmation():
+    r = experiences(_reference(), lambda e: True, fenetre=3)
+    assert r["confirmation"]["n"] == 0, "toutes ces entrées sont d'avant"
+    sortie = texte(r)
+    assert "Confirmation des filtres" in sortie
+    assert "0 entrées acquises sur 600" in sortie
+    assert not re.search(r"<(?!/?b>)", sortie)
+    rendu = xp.confirmation_filtres(_regard())
+    r = experiences(_reference(), lambda e: True, fenetre=3,
+                    ancienne_confirmation=rendu)
+    assert r["confirmation"] == rendu
+
+
+def test_benjamini_hochberg_et_le_bootstrap():
+    bh = xp.benjamini_hochberg
+    assert bh({"a": 0.01, "b": 0.04, "c": 0.06, "d": 0.5}, 0.10) == {
+        "a", "b", "c"}
+    assert bh({"a": 0.03, "b": 0.2}, 0.10) == {"a"}
+    # Montant : le dernier sous son seuil emporte tous ceux d'avant.
+    assert bh({"a": 0.08, "b": 0.09, "c": 0.095, "d": 0.099}, 0.10) == {
+        "a", "b", "c", "d"}
+    assert bh({"a": 0.03, "b": 0.06, "c": 0.08, "d": 0.2}, 0.10) == set()
+    # Un seul bloc : chaque tirage le reprend tel quel.
+    assert xp._p_bootstrap([(10, 8, 10, 2)], 200, 7) == 0.0
+    assert xp._p_bootstrap([(10, 2, 10, 8)], 200, 7) == 1.0
+    assert xp._p_bootstrap([(10, 5, 10, 5)], 200, 7) == 1.0, "égalité contre"
+    assert xp._p_bootstrap([(10, 8, 0, 0)], 200, 7) == 1.0, "rien d'écarté"

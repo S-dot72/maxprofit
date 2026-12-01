@@ -1,0 +1,143 @@
+# Pré-inscription : confirmer trois filtres de `/experiences` (01/12)
+
+Le 01/12, après une autopsie qui disait « contexte DÉFAVORABLE MESURÉ » :
+
+> « Les contextes défavorable conduit souvent à un loss »
+
+Paramètres figés : `docs/preinscription_filtres.json`, empreinte
+`c009b27d16e003346a506bad1a8d1e0e191db997f8493e371adef1e72995711c`
+(`etude_micro.empreinte`). Le protocole a été figé et poussé avant le code
+(commit cda40da). Le calcul refuse de tourner si les paramètres embarqués ne
+donnent plus cette empreinte.
+
+## D'où viennent les trois filtres
+
+`/experiences` du 01/12 rejoue les entrées confirmées 8f3 du 31/10 au 30/11.
+Il coupe chaque variable en tiers sur les anciens jours (jusqu'au 20/11) et
+y désigne le pire tiers. Il regarde ensuite ce tiers sur les jours récents.
+
+Le seul test honnête de ce rapport est celui des jours récents : le pire
+tiers y a été désigné AVANT, sur les anciens jours. Sur les anciens jours,
+l'écart est gonflé, puisque le pire des trois tiers a été choisi là.
+
+Pour chaque variable, on compare le pire tiers au reste, sur les jours
+récents :
+
+| Variable | Récents : reste − pire tiers | p unilatérale | Anciens (gonflé) |
+|---|---|---|---|
+| chemin parcouru par la série (≥ 1,40) | +14,3 pts | 0,005 | +2,3 pts |
+| série dans le sens du trade (≥ 2 bougies) | +14,1 pts | 0,009 | +1,0 pt |
+| taille de la bougie d'entrée (1,02 à 1,36 × la médiane) | +13,4 pts | 0,010 | +6,1 pts |
+| changements de couleur sur 10 bougies (≥ 5) | +9,6 pts | 0,036 | +2,7 pts |
+| ATR en % du prix (≥ 0,07) | +8,5 pts | 0,075 | +3,7 pts |
+| durée des vagues du ZigZag (≥ 31 min) | +8,2 pts | 0,078 | +11,7 pts |
+| … 13 autres variables | de −9,0 à +5,6 pts | ≥ 0,16 | |
+
+Sur les 19 variables :
+- **Benjamini-Hochberg à 10 %** retient les trois premières.
+- **Bonferroni** n'en retient aucune : la meilleure donne 0,095.
+
+Les deux premières mesurent presque la même chose : le trade entre au bout
+d'une course dans son propre sens.
+
+L'avertissement vient du rapport lui-même. L'**élan des 30 minutes** avait
+le plus fort écart sur les anciens jours : son pire tiers gagnait 40,0 %,
+contre 53,8 % sans lui. Sur les jours récents, ce tiers gagnait 52,6 %, et
+l'écart avait disparu. Un écart qu'on n'éprouve pas sur des jours neufs n'est
+qu'une hypothèse.
+
+## Les filtres figés
+
+| Filtre | Écarte | D'où |
+|---|---|---|
+| F1 | bougie d'entrée de 1,02 à 1,36 fois la médiane des 15 précédentes | EXP-020 B, retenu par Benjamini-Hochberg |
+| F2 | série dans le sens du trade qui a parcouru 1,40 amplitude ou plus | retenu par Benjamini-Hochberg |
+| F3 | vagues du ZigZag de 31 minutes ou plus | p = 0,078, mais son pire tiers perdait aussi sur les anciens jours (41,7 %) |
+| F4 | F1 et F2 réunis | |
+
+Une entrée est écartée dès qu'une condition est remplie, bornes `de ≤ x < a`.
+Une entrée sans la variable est gardée.
+
+Deux variables sont écartées volontairement :
+- **La série de bougies** (`serie_sens`) est marquée ✅ au rapport. Elle
+  mesure presque la même chose que F2, et sans son pire tiers elle ne garde
+  que 27 % des entrées.
+- **L'élan des 30 minutes** : voir plus haut.
+
+## L'épreuve
+
+- **Population** : les entrées confirmées rejouées par `/experiences`
+  (ZoneH1, confirmation jusqu'à 3 bougies, règle de l'heure comprise). L'issue
+  est prise à 15 minutes, l'échéance de la course.
+- **Données** : les entrées du 01/12 00:00 UTC et après. Le rapport du 01/12
+  lisait jusqu'au 30/11 06:58 : personne ne les a vues.
+- **Un seul regard**, aux 600 premières entrées. Au rythme de 30 à 42 par
+  jour, il faut deux à trois semaines.
+  - Le rejeu ne garde que 30 jours. Si les 600 ne sont pas atteintes le 30/12,
+    le regard porte sur les entrées acquises, s'il y en a au moins 300.
+    Sinon, l'épreuve est non concluante.
+- **Avant le regard** : `/experiences` dit combien d'entrées sont acquises,
+  et combien chaque filtre en écarte. Aucun taux n'est affiché, et aucun n'est
+  même gardé.
+- **Le test** porte sur chaque filtre :
+  - p est la part des tirages où les entrées gardées ne gagnent pas plus
+    souvent que les entrées écartées ;
+  - l'incertitude vient d'un bootstrap de 10 000 tirages par blocs
+    paire × jour (graine 7) ;
+  - Benjamini-Hochberg est appliqué à 10 % sur les quatre filtres.
+- **Confirmé** : le filtre est retenu ET ses entrées gardées gagnent plus de
+  52,0833 % (le seuil de rentabilité à 92 %).
+  - Cela veut dire que le filtre aide, sur des entrées jamais vues.
+  - Cela ne prouve pas que la stratégie filtrée gagne : il faudrait des
+    milliers d'entrées.
+- **Sinon**, le filtre est abandonné, et ses coupes ne se rechoisissent pas.
+- **Le verdict**, une fois rendu, ne bouge plus : chaque rejeu le reprend du
+  précédent.
+
+## La puissance
+
+Pour un filtre qui écarte un tiers des entrées, 600 entrées donnent les
+chances suivantes de confirmer un vrai écart entre gardées et écartées :
+
+| Vrai écart | Chances de confirmer |
+|---|---|
+| 13 points (celui des jours récents du 01/12) | environ 87 à 93 % |
+| 10 points | 65 à 75 % |
+| 6 points | 30 à 40 % |
+| 4 points ou moins | le plus souvent inaperçu |
+
+Les entrées d'une même paire et d'un même jour se ressemblent, ce qui retire
+un peu de puissance.
+
+## Ce qui ne change pas
+
+- Aucune écriture en base.
+- La course, la collecte, la stratégie, les entrées et les échéances restent
+  telles quelles. Aucun filtre n'est appliqué à la course.
+- Aucun argent réel. Un filtre confirmé n'entre dans la course, en démo, que
+  sur l'accord de l'utilisateur.
+- Aucune coupe ne se rechoisit après le gel, et aucun filtre ne s'ajoute à
+  cette épreuve.
+
+## Le code
+
+- `maxprofit/live/experiences.py` : `confirmation_filtres`,
+  `texte_confirmation`, `ecartee`, `benjamini_hochberg` et `_p_bootstrap`.
+  La section s'affiche dans `/experiences`, sous la référence.
+- `maxprofit/live/apprenti.py` passe le verdict du rejeu précédent.
+  `VERSION_EXPERIENCES` passe à 18, pour un rejeu au démarrage.
+- Le regard coûte environ 5 s de calcul, une seule fois.
+
+Tests : `tests/test_experiences.py`. Ils vérifient :
+- le gel ;
+- les bornes des coupes ;
+- l'absence de tout taux avant le regard ;
+- que les entrées d'avant le gel n'entrent pas ;
+- que le regard porte sur les 600 premières entrées seulement ;
+- le verdict d'un filtre qui aide, d'un filtre qui écarte au hasard, d'un
+  filtre qui n'écarte rien, et d'un filtre qui aide sans passer le seuil ;
+- la date limite ;
+- le verdict qui ne bouge plus ;
+- Benjamini-Hochberg et le bootstrap.
+
+Dix-sept erreurs injectées dans le code sont toutes détectées.
