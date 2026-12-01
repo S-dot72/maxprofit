@@ -420,6 +420,10 @@ async def _servir(args) -> int:
                 _imitation, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
             bot._imitation_avancement = _imitation_avancement
+            bot._zones = lambda argument: asyncio.to_thread(
+                _zones, cfg.db,
+                getattr(_course.get("sup"), "_course", None), argument)
+            bot._zones_avancement = _zones_avancement
             bot._verifier = lambda argument: asyncio.to_thread(
                 _verifier, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
@@ -1229,6 +1233,28 @@ def _imitation_avancement() -> str | None:
     """Où en est l'étude /imitation en cours (lu en mémoire)."""
     from maxprofit.live import imitation as im
     return im.avancement()
+
+
+def _zones(chemin, course, argument: str = "", environ=None,
+           ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
+    """`/zones [essai] [active]` : les nouvelles zones clés Z1 et Z2,
+    jugées dans les deux sens (protocole e1ba5bfc), en lecture seule sur la
+    relève ; `essai` : le contrôle technique, sans aucun taux."""
+    from maxprofit.live import zones as zn
+    mots = argument.lower().split()
+    return _sur_la_releve(
+        chemin, "active" in mots, "🧭", "zones",
+        "Essai /zones" if "essai" in mots else "Nouvelles zones clés",
+        lambda lue, active, nom: zn.etude(
+            lue, active, course, nom_lecture=nom, essai="essai" in mots,
+            version=version_deployee.commit()),
+        environ, ouvrir_url)
+
+
+def _zones_avancement() -> str | None:
+    """Où en est l'étude /zones en cours (lu en mémoire)."""
+    from maxprofit.live import zones as zn
+    return zn.avancement()
 
 
 def _verifier(chemin, course, argument: str = "", environ=None,
