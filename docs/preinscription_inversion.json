@@ -1,0 +1,51 @@
+{
+  "objet": "L'idée du 01/12 : « convertir ces pertes ». Dans les contextes où la référence perd le plus, c'est-à-dire les entrées que les filtres F1 à F4 (gel c009b27d) écartent, jouer le sens INVERSE de la course. Sur les jours récents du rapport du 01/12, ces entrées gagnaient 43,4 % (F1) et 43,3 % (F2) ; inversées, 56,6 % et 56,7 %, au-dessus du point mort. Mais ces taux viennent de 113 et 127 entrées (± 9 points). L'élan des 30 minutes montre le piège : son pire tiers gagnait 40,0 % sur les anciens jours (60 % inversé) et 52,6 % sur les récents (47,4 % inversé, perdant).",
+  "population": "les entrées confirmées rejouées par /experiences : ZoneH1, confirmation M1 jusqu'à 3 bougies après le signal (8f3), règle de l'heure en cours comprise ; issue à l'échéance de la course (15 minutes)",
+  "issue_inversee": "l'entrée inversée est prise au même instant, au même prix et à la même échéance, dans le sens opposé : elle gagne quand l'entrée de la course perd. Le rejeu n'a pas d'égalités (une égalité n'y est pas un exemple), donc l'inverse d'un gain est une perte et réciproquement",
+  "donnees": {
+    "debut_utc": "2026-12-01T00:00:00Z",
+    "fin_utc": "2026-12-30T00:00:00Z",
+    "remarque": "les mêmes entrées neuves que la confirmation des filtres ; au moment de ce gel, aucun de leurs taux n'avait été affiché ni calculé"
+  },
+  "inversions": {
+    "I1": {
+      "libelle": "à l'inverse quand la bougie d'entrée fait de 1,02 à 1,36 fois la médiane des 15 précédentes (les entrées que F1 écarte)",
+      "contexte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36}]
+    },
+    "I2": {
+      "libelle": "à l'inverse quand la série dans le sens du trade a parcouru 1,40 amplitude ou plus (les entrées que F2 écarte)",
+      "contexte": [{"variable": "amplitude_serie", "de": 1.40}]
+    },
+    "I3": {
+      "libelle": "à l'inverse quand les vagues du ZigZag durent 31 minutes ou plus (les entrées que F3 écarte)",
+      "contexte": [{"variable": "rythme_zigzag", "de": 31.0}]
+    },
+    "I4": {
+      "libelle": "à l'inverse dans l'un ou l'autre des contextes de I1 et I2 (les entrées que F4 écarte)",
+      "contexte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36},
+                   {"variable": "amplitude_serie", "de": 1.40}]
+    }
+  },
+  "regle_de_contexte": "une entrée est dans le contexte dès qu'une de ses conditions est remplie : de ≤ valeur < a, ou valeur ≥ de quand il n'y a pas de borne a. Une entrée sans la variable n'y est pas",
+  "unite": "l'entrée confirmée, dans l'ordre chronologique ; incertitude par bootstrap des blocs paire × jour",
+  "regard": {
+    "quand": "un seul regard, au premier rejeu dont les entrées atteignent le 30/12 00:00 UTC, sur toutes les entrées du 01/12 00:00 au 30/12 00:00 UTC présentes au rejeu (environ 870 à 1 100)",
+    "entrees_minimum": 300,
+    "si_trop_peu": "moins de 300 entrées : l'épreuve est non concluante",
+    "avant": "la commande dit combien d'entrées sont acquises, et combien tombent dans chaque contexte, sans aucun taux",
+    "tirages": 10000,
+    "graine": 7,
+    "test": "pour chaque inversion, p = part des tirages (blocs paire × jour) où le taux des entrées inversées ne dépasse pas 52,0833 % ; Benjamini-Hochberg à 10 % sur les quatre inversions",
+    "q": 0.10,
+    "seuil_de_rentabilite": 0.5208333333333334,
+    "confirmee": "p retenu par Benjamini-Hochberg : l'inversion gagne plus que le point mort sur des entrées jamais vues. Elle devient candidate pour la course en démo, sur l'accord de l'utilisateur",
+    "sinon": "non confirmée : l'inversion est abandonnée, et ses coupes ne se rechoisissent pas"
+  },
+  "puissance": "pour un contexte qui réunit un tiers des entrées (I1 à I3), environ 34 à 52 % de chances de confirmer un vrai taux inversé de 56,6 %, et 78 à 92 % pour 60 % ; pour la réunion I4 (environ 55 % des entrées), 50 à 73 % pour 56,6 % et 94 à 99 % pour 60 %. Un vrai taux inversé de 54 % ou moins passerait le plus souvent inaperçu",
+  "interdits": [
+    "aucune écriture en base",
+    "la course, la collecte, la stratégie, les entrées et les échéances ne changent pas",
+    "aucun argent réel ; aucune inversion n'entre dans la course avant sa confirmation, et jamais sans l'accord de l'utilisateur",
+    "aucune coupe ne se rechoisit après le gel, et aucune inversion ne s'ajoute à cette épreuve"
+  ]
+}

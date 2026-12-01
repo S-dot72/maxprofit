@@ -452,3 +452,144 @@ def test_benjamini_hochberg_et_le_bootstrap():
     assert xp._p_bootstrap([(10, 2, 10, 8)], 200, 7) == 1.0
     assert xp._p_bootstrap([(10, 5, 10, 5)], 200, 7) == 1.0, "égalité contre"
     assert xp._p_bootstrap([(10, 8, 0, 0)], 200, 7) == 1.0, "rien d'écarté"
+
+
+# --------------------------------------------------------------------------- #
+# L'inversion des contextes perdants, pré-inscrite le 01/12
+# --------------------------------------------------------------------------- #
+
+FIN_INVERSION = LIMITE_GEL                    # 30/12 00:00 UTC
+
+
+def _periode(n=600, apres=1):
+    """n entrées réparties du 01/12 au 30/12, puis `apres` entrées au-delà.
+    Contexte de I1 (un tiers) : la course gagne 35 % (inversée 65 %) ; les
+    autres gagnent 60 %. I2 tombe au hasard de l'issue ; I3 n'a jamais sa
+    variable."""
+    pas = (FIN_INVERSION - DEBUT_GEL) // n
+    sortie = []
+    for i in range(n + apres):
+        f1 = i % 3 == 0
+        gagne = (i % 20 < 7) if f1 else (i % 10 < 6)
+        ts = (DEBUT_GEL + i * pas if i < n
+              else FIN_INVERSION + 60 * (i - n))
+        sortie.append(Exemple(
+            ts_sec=ts, pair=f"P{i % 3}_otc", gagne=gagne, contexte={
+                "taille_bougie": 1.2 if f1 else (0.8 if i % 2 else 1.5),
+                "amplitude_serie": 1.5 if (i // 10) % 4 == 0 else 1.0}))
+    return sortie
+
+
+def test_le_gel_de_l_inversion_tient(monkeypatch):
+    doc = json.loads((RACINE / "docs" / "preinscription_inversion.json")
+                     .read_text(encoding="utf-8"))
+    assert doc == xp.PARAMETRES_INVERSION
+    assert em.empreinte(doc) == xp.EMPREINTE_INVERSION
+    assert xp._instant(doc["donnees"]["fin_utc"]) == FIN_INVERSION
+    # Les contextes sont ceux des filtres, coupe pour coupe.
+    filtres = xp.PARAMETRES_FILTRES["filtres"]
+    for k in "1234":
+        assert doc["inversions"][f"I{k}"]["contexte"] == \
+            filtres[f"F{k}"]["ecarte"]
+    autre = json.loads(json.dumps(doc))
+    autre["regard"]["seuil_de_rentabilite"] = 0.5
+    monkeypatch.setattr(xp, "PARAMETRES_INVERSION", autre)
+    assert "erreur" in xp.confirmation_inversion(_periode())
+    assert "fermée" in xp.texte_inversion(xp.confirmation_inversion([]))
+
+
+def test_l_inversion_ne_montre_aucun_taux_avant_le_regard():
+    avant = [_neuve(i, False, debut=DEBUT_GEL - 86400, taille_bougie=1.2)
+             for i in range(30)]
+    c = xp.confirmation_inversion(avant + _periode(apres=0)[:500])
+    assert c["n"] == 500 and "verdicts" not in c
+    assert c["dans_le_contexte"]["I1"] == 167
+    assert c["dans_le_contexte"]["I3"] == 0
+    assert not any("gagn" in k or "invers" in k for k in c)
+    sortie = xp.texte_inversion(c)
+    assert "500 entrées acquises" in sortie
+    assert "Aucun taux avant le regard du 30/12" in sortie
+    assert "%" not in sortie
+
+
+def test_au_regard_du_30_12_l_inversion_qui_gagne_est_confirmee():
+    c = xp.confirmation_inversion(_periode(apres=5))
+    assert c["n"] == 600, "les entrées d'après le 30/12 n'entrent pas"
+    v = c["verdicts"]
+    assert v["I1"]["inversees"] == [200, 130] and v["I1"]["confirmee"]
+    assert not v["I2"]["confirmee"], "I2 tombe au hasard de l'issue"
+    assert v["I3"]["inversees"] == [0, 0] and v["I3"]["p"] == 1.0
+    assert not v["I3"]["confirmee"]
+    sortie = xp.texte_inversion(c)
+    assert "I1 à l'inverse quand la bougie d'entrée" in sortie
+    assert "✅ confirmée" in sortie and "❌ non confirmée" in sortie
+    assert "inversées 65.0% sur 200" in sortie
+
+
+def test_l_inversion_d_un_contexte_qui_ne_perd_pas_n_est_pas_confirmee():
+    # Le contexte de I1 gagne 50 % : inversé, 50 %, sous le point mort.
+    entrees = []
+    pas = (FIN_INVERSION - DEBUT_GEL) // 600
+    for i in range(600):
+        entrees.append(_neuve(i, i % 2 == 0, pas=pas,
+                              taille_bougie=1.2 if i % 3 == 0 else 0.8))
+    entrees.append(_neuve(0, True, debut=FIN_INVERSION))
+    v = xp.confirmation_inversion(entrees)["verdicts"]["I1"]
+    assert not v["confirmee"] and v["p"] > 0.5
+
+
+def test_une_inversion_au_dessus_du_seuil_sans_preuve_n_est_pas_confirmee():
+    # Le contexte de I1 gagne 46 % : inversé, 54 %, au-dessus du point mort,
+    # mais sur 200 entrées ce n'est pas significatif.
+    entrees = []
+    pas = (FIN_INVERSION - DEBUT_GEL) // 600
+    for i in range(600):
+        f1 = i % 3 == 0
+        entrees.append(_neuve(i, (i % 50 < 23) if f1 else (i % 2 == 0),
+                              pas=pas, taille_bougie=1.2 if f1 else 0.8))
+    entrees.append(_neuve(0, True, debut=FIN_INVERSION))
+    v = xp.confirmation_inversion(entrees)["verdicts"]["I1"]
+    n, g = v["inversees"]
+    assert g / n > 0.5208 and v["p"] > 0.1
+    assert not v["confirmee"]
+
+
+def test_trop_peu_d_entrees_au_30_12_l_inversion_est_non_concluante():
+    c = xp.confirmation_inversion(_periode(n=250))
+    assert c["verdicts"] == {"non_concluante": True}
+    assert "non concluante, 250 entrées" in xp.texte_inversion(c)
+
+
+def test_le_verdict_de_l_inversion_ne_bouge_plus():
+    rendu = xp.confirmation_inversion(_periode())
+    assert xp.confirmation_inversion(_periode(n=100, apres=0), rendu) == \
+        rendu
+    autre = {**rendu, "empreinte": "0" * 64}
+    assert "verdicts" not in xp.confirmation_inversion(
+        _periode(n=100, apres=0), autre)
+
+
+def test_le_bootstrap_contre_le_seuil():
+    s = xp.PARAMETRES_INVERSION["regard"]["seuil_de_rentabilite"]
+    assert xp._p_contre_seuil([(10, 8)], s, 200, 7) == 0.0
+    assert xp._p_contre_seuil([(10, 5)], s, 200, 7) == 1.0
+    assert xp._p_contre_seuil([], s, 200, 7) == 1.0
+    assert xp._p_contre_seuil([(48, 25)], s, 200, 7) == 1.0, \
+        "25/48, le point mort exact, compte contre"
+    # Un bloc sur deux sous le seuil : environ la moitié des tirages.
+    p = xp._p_contre_seuil([(10, 9), (10, 1)], s, 2000, 7)
+    assert 0.6 < p < 0.9
+
+
+def test_les_experiences_portent_l_inversion():
+    r = experiences(_reference(), lambda e: True, fenetre=3)
+    assert r["inversion"]["n"] == 0
+    sortie = texte(r)
+    assert "Inversion des contextes perdants" in sortie
+    assert sortie.index("Confirmation des filtres") < sortie.index(
+        "Inversion des contextes perdants")
+    assert not re.search(r"<(?!/?b>)", sortie)
+    rendu = xp.confirmation_inversion(_periode())
+    r = experiences(_reference(), lambda e: True, fenetre=3,
+                    ancienne_inversion=rendu)
+    assert r["inversion"] == rendu
