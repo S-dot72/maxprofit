@@ -42,8 +42,12 @@ rapporter moins par jour : l'espérance par jour le montre.
 
 from __future__ import annotations
 
-from typing import Callable, Mapping, Sequence
+import json
+import random
+from datetime import datetime
+from typing import Any, Callable, Mapping, Sequence
 
+from maxprofit.apprentissage import etude_micro as em
 from maxprofit.apprentissage.lecons import (  # noqa: F401
     SEUIL, Exemple, situer, wilson)
 from maxprofit.live.laboratoire import (
@@ -179,13 +183,15 @@ def _series(liste: Sequence[Exemple]) -> dict:
 def experiences(exemples: Sequence[Exemple],
                 en_direct: Callable[[Exemple], bool],
                 fenetre: int = 3, echeance_sec: int = 900,
-                jours_collectes: Callable[[int, int], float] | None = None
-                ) -> dict:
+                jours_collectes: Callable[[int, int], float] | None = None,
+                ancienne_confirmation: Mapping | None = None) -> dict:
     """La référence et ses expériences. `exemples` : ZoneH1 rejouée ;
     `en_direct` : la règle de l'heure en cours ; `fenetre` : la
     confirmation M1 de la course (1 = bougie suivante, 2 ou 3) ;
     `jours_collectes(debut, fin)` : les jours de collecte réelle, qui
-    servent aux débits « par jour » (sinon, des jours de calendrier)."""
+    servent aux débits « par jour » (sinon, des jours de calendrier) ;
+    `ancienne_confirmation` : la confirmation des filtres du rejeu
+    précédent, dont le verdict, une fois rendu, ne bouge plus."""
     joues = sorted(confirmes(exemples, fenetre), key=lambda e: e.ts_sec)
     base = [e for e in joues if en_direct(e)]
     nom = "8" if fenetre == 1 else f"8f{fenetre}"
@@ -287,6 +293,7 @@ def experiences(exemples: Sequence[Exemple],
         sortie["combine"] = {"cles": [r[0] for r in refus], "compte": c,
                              "verdict": _juger(c, ref)}
     sortie["mouvement"] = _mouvement(base)
+    sortie["confirmation"] = confirmation_filtres(base, ancienne_confirmation)
 
     for seuil in SEUILS_ELAN:
         garde = [e for e in base if e.contexte.get("elan_30m", 0.0) >= seuil]
@@ -307,6 +314,222 @@ def experiences(exemples: Sequence[Exemple],
             sortie["echeances"][str(sec)] = _compte(
                 sous, coupure, lambda e, sec=sec: e.issues[sec])
     return sortie
+
+
+# --------------------------------------------------------------------------- #
+# La confirmation des filtres, pré-inscrite le 01/12
+# --------------------------------------------------------------------------- #
+
+#: Le protocole figé : `docs/preinscription_filtres.json`, poussé avant ce
+#: code. Le calcul refuse de tourner si ces paramètres ne donnent plus
+#: l'empreinte notée.
+PARAMETRES_FILTRES: dict[str, Any] = json.loads(r"""
+{
+  "objet": "Confirmer, sur des entrées que personne n'a vues, trois filtres de contexte tirés de /experiences du 01/12 (rejeu du 31/10 au 30/11, référence 8f3), et la réunion des deux premiers. Aucun n'est prouvé. Sur les jours récents de ce rapport (depuis le 20/11), le pire tiers désigné sur les anciens jours perdait nettement plus que le reste pour F1 (p unilatérale 0,010) et F2 (p = 0,005) : ils sont retenus par Benjamini-Hochberg à 10 % sur les 19 variables, pas par Bonferroni. F3 est plus douteux (p = 0,078), mais son pire tiers perdait aussi sur les anciens jours (41,7 %).",
+  "population": "les entrées confirmées rejouées par /experiences : ZoneH1, confirmation M1 jusqu'à 3 bougies après le signal (8f3), règle de l'heure en cours comprise ; issue à l'échéance de la course (15 minutes), comptée comme dans /experiences",
+  "donnees": {
+    "debut_utc": "2026-12-01T00:00:00Z",
+    "remarque": "le rapport du 01/12 lisait jusqu'au 30/11 06:58 UTC : aucune entrée antérieure au 01/12 00:00 UTC n'entre ici"
+  },
+  "filtres": {
+    "F1": {
+      "libelle": "sans bougie d'entrée de 1,02 à 1,36 fois la médiane des 15 précédentes",
+      "ecarte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36}]
+    },
+    "F2": {
+      "libelle": "sans série dans le sens du trade ayant parcouru 1,40 amplitude ou plus",
+      "ecarte": [{"variable": "amplitude_serie", "de": 1.40}]
+    },
+    "F3": {
+      "libelle": "sans vagues du ZigZag de 31 minutes ou plus",
+      "ecarte": [{"variable": "rythme_zigzag", "de": 31.0}]
+    },
+    "F4": {
+      "libelle": "F1 et F2 réunis",
+      "ecarte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36},
+                 {"variable": "amplitude_serie", "de": 1.40}]
+    }
+  },
+  "regle_d_ecart": "une entrée est écartée dès qu'une de ses conditions est remplie : de ≤ valeur < a, ou valeur ≥ de quand il n'y a pas de borne a. Une entrée sans la variable est gardée, comme dans /experiences",
+  "unite": "l'entrée confirmée, dans l'ordre chronologique ; incertitude par bootstrap des blocs paire × jour",
+  "regard": {
+    "entrees": 600,
+    "quand": "un seul regard, sur les 600 premières entrées depuis le 01/12 (deux à trois semaines au rythme de 30 à 42 par jour)",
+    "date_limite_utc": "2026-12-30T00:00:00Z",
+    "entrees_minimum_a_la_limite": 300,
+    "a_la_limite": "le rejeu ne garde que 30 jours : si les 600 ne sont pas atteintes à la date limite, le regard porte sur les entrées acquises, s'il y en a au moins 300 ; sinon la confirmation est déclarée non concluante",
+    "avant": "la commande dit combien d'entrées sont acquises, et combien chaque filtre en écarte, sans aucun taux",
+    "tirages": 10000,
+    "graine": 7,
+    "test": "pour chaque filtre, p = part des tirages (blocs paire × jour) où le taux des entrées gardées ne dépasse pas celui des entrées écartées ; Benjamini-Hochberg à 10 % sur les quatre filtres",
+    "q": 0.10,
+    "seuil_de_rentabilite": 0.5208333333333334,
+    "confirme": "p retenu par Benjamini-Hochberg ET taux des entrées gardées au-dessus de 52,0833 %. Confirmé veut dire : le filtre aide, sur des entrées jamais vues. Cela ne prouve pas que la stratégie filtrée gagne : il faudrait des milliers d'entrées",
+    "sinon": "non confirmé : le filtre est abandonné, et ses coupes ne se rechoisissent pas"
+  },
+  "puissance": "pour un filtre qui écarte un tiers des entrées, 600 entrées donnent environ 87 à 93 % de chances de confirmer un vrai écart de 13 points entre gardées et écartées (l'écart des jours récents du 01/12), 65 à 75 % pour 10 points, 30 à 40 % pour 6 points ; un vrai écart de 4 points ou moins passerait le plus souvent inaperçu",
+  "ecartees_volontairement": {
+    "serie_sens": "✅ au rapport du 01/12, mais il mesure presque la même chose que F2, et sans son pire tiers il ne garde que 27 % des entrées",
+    "elan_30m": "le plus fort écart sur les anciens jours (pire tiers 40,0 % contre 53,8 %), disparu sur les jours récents (52,6 %) : l'exemple de ce qui attend un écart qu'on ne confirme pas sur des jours neufs",
+    "autres": "aucune autre variable n'est retenue par Benjamini-Hochberg sur les jours récents"
+  },
+  "interdits": [
+    "aucune écriture en base",
+    "la course, la collecte, la stratégie, les entrées et les échéances ne changent pas",
+    "aucun argent réel ; un filtre confirmé n'entre dans la course (en démo) que sur l'accord de l'utilisateur",
+    "aucune coupe ne se rechoisit après le gel, et aucun filtre ne s'ajoute à cette épreuve"
+  ]
+}
+""")
+EMPREINTE_FILTRES = (
+    "c009b27d16e003346a506bad1a8d1e0e191db997f8493e371adef1e72995711c")
+
+
+def _instant(texte: str) -> int:
+    return int(datetime.fromisoformat(texte.replace("Z", "+00:00"))
+               .timestamp())
+
+
+def ecartee(contexte: Mapping[str, float],
+            conditions: Sequence[Mapping[str, float]]) -> bool:
+    """L'entrée tombe-t-elle sous une des conditions d'un filtre ? Une
+    entrée sans la variable est gardée, comme dans /experiences."""
+    for c in conditions:
+        x = contexte.get(c["variable"])
+        if x is None:
+            continue
+        if x >= c["de"] and ("a" not in c or x < c["a"]):
+            return True
+    return False
+
+
+def _p_bootstrap(blocs: Sequence[tuple[int, int, int, int]], tirages: int,
+                 graine: int) -> float:
+    """Part des tirages de blocs (avec remise) où le taux des gardées ne
+    dépasse pas celui des écartées. `blocs` : (gardées, gagnées,
+    écartées, gagnées) par paire × jour."""
+    rng = random.Random(graine)
+    k = len(blocs)
+    contre = 0
+    for _ in range(tirages):
+        ng = gg = ne = ge = 0
+        for a, b, c, d in rng.choices(blocs, k=k):
+            ng += a
+            gg += b
+            ne += c
+            ge += d
+        # gg/ng ≤ ge/ne sans division ; un côté vide donne 0 ≤ 0 : compté
+        # contre le filtre.
+        if gg * ne <= ge * ng:
+            contre += 1
+    return contre / tirages
+
+
+def benjamini_hochberg(ps: Mapping[str, float], q: float) -> set[str]:
+    """Les hypothèses retenues par Benjamini-Hochberg au taux `q`."""
+    tries = sorted(ps.items(), key=lambda kv: kv[1])
+    m = len(tries)
+    retenues = 0
+    for rang, (_, p) in enumerate(tries, start=1):
+        if p <= q * rang / m:
+            retenues = rang
+    return {nom for nom, _ in tries[:retenues]}
+
+
+def confirmation_filtres(base: Sequence[Exemple],
+                         ancienne: Mapping | None = None) -> dict:
+    """Les filtres pré-inscrits le 01/12, sur les entrées confirmées depuis
+    le début du gel. Avant le regard : des comptes, aucun taux. Au
+    regard : chaque filtre, son p, et le verdict, qui ne bouge plus."""
+    try:
+        em.exiger_le_gel(PARAMETRES_FILTRES, EMPREINTE_FILTRES)
+    except ValueError as erreur:
+        return {"erreur": str(erreur)}
+    if (isinstance(ancienne, Mapping) and ancienne.get("verdicts")
+            and ancienne.get("empreinte") == EMPREINTE_FILTRES):
+        return dict(ancienne)
+    p = PARAMETRES_FILTRES
+    r = p["regard"]
+    debut = _instant(p["donnees"]["debut_utc"])
+    limite = _instant(r["date_limite_utc"])
+    neuves = sorted((e for e in base if e.ts_sec >= debut),
+                    key=lambda e: e.ts_sec)
+    acquises = neuves[:r["entrees"]]
+    filtres = p["filtres"]
+    sortie: dict = {
+        "empreinte": EMPREINTE_FILTRES, "debut": debut,
+        "taille": r["entrees"], "n": len(acquises),
+        "ecartees": {nom: sum(ecartee(e.contexte, f["ecarte"])
+                              for e in acquises)
+                     for nom, f in filtres.items()},
+    }
+    a_la_limite = bool(neuves) and neuves[-1].ts_sec >= limite
+    if len(acquises) < r["entrees"] and not a_la_limite:
+        return sortie                       # aucun taux avant le regard
+    if len(acquises) < r["entrees_minimum_a_la_limite"]:
+        sortie["verdicts"] = {"non_concluante": True}
+        return sortie
+    sortie["reference"] = [len(acquises), sum(e.gagne for e in acquises)]
+    ps, comptes = {}, {}
+    for nom, f in filtres.items():
+        blocs: dict[tuple[str, int], list[int]] = {}
+        for e in acquises:
+            b = blocs.setdefault((e.pair, e.ts_sec // 86400), [0, 0, 0, 0])
+            k = 2 if ecartee(e.contexte, f["ecarte"]) else 0
+            b[k] += 1
+            b[k + 1] += int(e.gagne)
+        total = [sum(b[i] for b in blocs.values()) for i in range(4)]
+        comptes[nom] = total
+        ps[nom] = _p_bootstrap([tuple(b) for b in blocs.values()],
+                               r["tirages"], r["graine"])
+    retenus = benjamini_hochberg(ps, r["q"])
+    sortie["verdicts"] = {
+        nom: {"gardees": comptes[nom][:2], "ecartees": comptes[nom][2:],
+              "p": ps[nom], "retenu": nom in retenus,
+              "confirme": nom in retenus and comptes[nom][0] > 0
+              and comptes[nom][1] / comptes[nom][0]
+              > r["seuil_de_rentabilite"]}
+        for nom in filtres}
+    return sortie
+
+
+def texte_confirmation(c: Mapping | None) -> str:
+    """La section de /experiences : des comptes avant le regard, les
+    verdicts après."""
+    if not c:
+        return ""
+    if c.get("erreur"):
+        return f"⚠ <b>Confirmation des filtres</b> fermée : {c['erreur']}."
+    import time
+    debut = time.strftime("%d/%m", time.gmtime(c["debut"]))
+    filtres = PARAMETRES_FILTRES["filtres"]
+    tete = (f"<b>Confirmation des filtres</b> (gel {c['empreinte'][:8]}…, "
+            f"entrées depuis le {debut}, que personne n'a vues)")
+    v = c.get("verdicts")
+    if not v:
+        ecart = " · ".join(f"{nom} {k}" for nom, k in c["ecartees"].items())
+        return (f"{tete} : {c['n']} entrées acquises sur {c['taille']}. "
+                f"Écartées jusqu'ici : {ecart}. Aucun taux avant le regard.")
+    if v.get("non_concluante"):
+        return (f"{tete} : non concluante, {c['n']} entrées seulement à la "
+                f"date limite.")
+    ref = c["reference"]
+    lignes = [f"{tete} : regard sur {ref[0]} entrées, référence "
+              f"{_pct(ref[1] / ref[0])}."]
+    for nom, x in v.items():
+        g, e = x["gardees"], x["ecartees"]
+        verdict = ("✅ confirmé : le filtre aide sur des entrées jamais vues "
+                   "(ça ne prouve pas que la stratégie filtrée gagne)"
+                   if x["confirme"] else
+                   "retenu, mais les gardées restent sous le seuil de "
+                   "rentabilité" if x["retenu"] else
+                   "❌ non confirmé : abandonné")
+        lignes.append(
+            f"  {nom} {filtres[nom]['libelle']} : gardées "
+            f"{_pct(_taux(g[0], g[1]))} sur {g[0]} · écartées "
+            f"{_pct(_taux(e[0], e[1]))} sur {e[0]} · p "
+            f"{x['p']:.3f} → {verdict}")
+    return "\n".join(lignes)
 
 
 def _mouvement(base: Sequence[Exemple]) -> dict:
@@ -499,6 +722,9 @@ def texte(resultat: Mapping | None) -> str:
         f"{s['attendues']['3']}), 4+ : {s['vues']['4']} (hasard "
         f"{s['attendues']['4']})",
     ]
+    confirmation = texte_confirmation(resultat.get("confirmation"))
+    if confirmation:
+        lignes += ["", confirmation]
     if resultat.get("echeances"):
         lignes += ["", "<b>Échéance</b> (mêmes entrées, seule la sortie "
                        "change ; ⚠ payout supposé identique) :"]
