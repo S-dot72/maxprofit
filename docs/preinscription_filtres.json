@@ -1,0 +1,56 @@
+{
+  "objet": "Confirmer, sur des entrées que personne n'a vues, trois filtres de contexte tirés de /experiences du 01/12 (rejeu du 31/10 au 30/11, référence 8f3), et la réunion des deux premiers. Aucun n'est prouvé. Sur les jours récents de ce rapport (depuis le 20/11), le pire tiers désigné sur les anciens jours perdait nettement plus que le reste pour F1 (p unilatérale 0,010) et F2 (p = 0,005) : ils sont retenus par Benjamini-Hochberg à 10 % sur les 19 variables, pas par Bonferroni. F3 est plus douteux (p = 0,078), mais son pire tiers perdait aussi sur les anciens jours (41,7 %).",
+  "population": "les entrées confirmées rejouées par /experiences : ZoneH1, confirmation M1 jusqu'à 3 bougies après le signal (8f3), règle de l'heure en cours comprise ; issue à l'échéance de la course (15 minutes), comptée comme dans /experiences",
+  "donnees": {
+    "debut_utc": "2026-12-01T00:00:00Z",
+    "remarque": "le rapport du 01/12 lisait jusqu'au 30/11 06:58 UTC : aucune entrée antérieure au 01/12 00:00 UTC n'entre ici"
+  },
+  "filtres": {
+    "F1": {
+      "libelle": "sans bougie d'entrée de 1,02 à 1,36 fois la médiane des 15 précédentes",
+      "ecarte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36}]
+    },
+    "F2": {
+      "libelle": "sans série dans le sens du trade ayant parcouru 1,40 amplitude ou plus",
+      "ecarte": [{"variable": "amplitude_serie", "de": 1.40}]
+    },
+    "F3": {
+      "libelle": "sans vagues du ZigZag de 31 minutes ou plus",
+      "ecarte": [{"variable": "rythme_zigzag", "de": 31.0}]
+    },
+    "F4": {
+      "libelle": "F1 et F2 réunis",
+      "ecarte": [{"variable": "taille_bougie", "de": 1.02, "a": 1.36},
+                 {"variable": "amplitude_serie", "de": 1.40}]
+    }
+  },
+  "regle_d_ecart": "une entrée est écartée dès qu'une de ses conditions est remplie : de ≤ valeur < a, ou valeur ≥ de quand il n'y a pas de borne a. Une entrée sans la variable est gardée, comme dans /experiences",
+  "unite": "l'entrée confirmée, dans l'ordre chronologique ; incertitude par bootstrap des blocs paire × jour",
+  "regard": {
+    "entrees": 600,
+    "quand": "un seul regard, sur les 600 premières entrées depuis le 01/12 (deux à trois semaines au rythme de 30 à 42 par jour)",
+    "date_limite_utc": "2026-12-30T00:00:00Z",
+    "entrees_minimum_a_la_limite": 300,
+    "a_la_limite": "le rejeu ne garde que 30 jours : si les 600 ne sont pas atteintes à la date limite, le regard porte sur les entrées acquises, s'il y en a au moins 300 ; sinon la confirmation est déclarée non concluante",
+    "avant": "la commande dit combien d'entrées sont acquises, et combien chaque filtre en écarte, sans aucun taux",
+    "tirages": 10000,
+    "graine": 7,
+    "test": "pour chaque filtre, p = part des tirages (blocs paire × jour) où le taux des entrées gardées ne dépasse pas celui des entrées écartées ; Benjamini-Hochberg à 10 % sur les quatre filtres",
+    "q": 0.10,
+    "seuil_de_rentabilite": 0.5208333333333334,
+    "confirme": "p retenu par Benjamini-Hochberg ET taux des entrées gardées au-dessus de 52,0833 %. Confirmé veut dire : le filtre aide, sur des entrées jamais vues. Cela ne prouve pas que la stratégie filtrée gagne : il faudrait des milliers d'entrées",
+    "sinon": "non confirmé : le filtre est abandonné, et ses coupes ne se rechoisissent pas"
+  },
+  "puissance": "pour un filtre qui écarte un tiers des entrées, 600 entrées donnent environ 87 à 93 % de chances de confirmer un vrai écart de 13 points entre gardées et écartées (l'écart des jours récents du 01/12), 65 à 75 % pour 10 points, 30 à 40 % pour 6 points ; un vrai écart de 4 points ou moins passerait le plus souvent inaperçu",
+  "ecartees_volontairement": {
+    "serie_sens": "✅ au rapport du 01/12, mais il mesure presque la même chose que F2, et sans son pire tiers il ne garde que 27 % des entrées",
+    "elan_30m": "le plus fort écart sur les anciens jours (pire tiers 40,0 % contre 53,8 %), disparu sur les jours récents (52,6 %) : l'exemple de ce qui attend un écart qu'on ne confirme pas sur des jours neufs",
+    "autres": "aucune autre variable n'est retenue par Benjamini-Hochberg sur les jours récents"
+  },
+  "interdits": [
+    "aucune écriture en base",
+    "la course, la collecte, la stratégie, les entrées et les échéances ne changent pas",
+    "aucun argent réel ; un filtre confirmé n'entre dans la course (en démo) que sur l'accord de l'utilisateur",
+    "aucune coupe ne se rechoisit après le gel, et aucun filtre ne s'ajoute à cette épreuve"
+  ]
+}
