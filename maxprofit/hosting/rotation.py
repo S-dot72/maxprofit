@@ -22,8 +22,10 @@ retomberait sur la base bloquée et bouclerait.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
+import re
 import threading
 import time
 
@@ -50,6 +52,10 @@ class Rotation:
                  synchroniser=None, horloge=time.time):
         self.active = active
         self.releve = releve
+        #: Les bases sondées au démarrage : sans relève, /etat dit pourquoi
+        #: aucune autre n'a pu l'être (les journaux ne se lisent pas depuis
+        #: Telegram).
+        self.etats: list[pool.EtatBase] = []
         #: L'hôte que `DATABASE_URL` désignait avant le choix, s'il a changé.
         self.basculee_depuis = basculee_depuis
         self.alerter = None
@@ -76,13 +82,15 @@ class Rotation:
         """Choisit les bases et rend la rotation, ou `None` sans pool."""
         env = os.environ if env is None else env
         avant = env.get("DATABASE_URL", "")
-        active, releve, _ = pool.choisir_au_demarrage(env)
+        active, releve, etats = pool.choisir_au_demarrage(env)
         if active is None:
             return None
         depuis = ""
         if avant and avant != active.url:
             depuis = pool.EtatBase("", avant, False).hote
-        return cls(active, releve, basculee_depuis=depuis, **kw)
+        rotation = cls(active, releve, basculee_depuis=depuis, **kw)
+        rotation.etats = list(etats)
+        return rotation
 
     def installer(self) -> None:
         postgres.QUAND_QUOTA_EPUISE = self.quota_epuise
@@ -218,7 +226,7 @@ class Rotation:
     def resume(self) -> str:
         ligne = f"Base : {self.active.hote}"
         if self.releve is None:
-            return ligne + " · ⚠ aucune relève"
+            return ligne + " · ⚠ aucune relève" + self._sans_releve()
         ligne += f" · relève {self.releve.hote}"
         age = self.age_synchro_min()
         if self.derniere_erreur:
@@ -228,6 +236,43 @@ class Rotation:
         else:
             ligne += f", synchro il y a {age} min"
         return ligne
+
+
+    def _sans_releve(self) -> str:
+        """Pourquoi aucune base n'a pu être la relève : l'état, au
+        démarrage, de chaque autre base déclarée."""
+        autres = [e for e in self.etats if e.url != self.active.url]
+        morceaux = []
+        for e in autres:
+            if e.raison.startswith("pleine"):
+                etat = e.raison
+            elif e.quota_epuise:
+                etat = "quota épuisé"
+            elif not e.joignable:
+                etat = "injoignable : " + _sans_identifiants(e.raison)
+            else:
+                etat = "joignable"
+            morceaux.append(f"{html.escape(e.nom)} ({html.escape(e.hote)}) "
+                            f"{html.escape(etat)}")
+        texte = (" — au démarrage : " + " ; ".join(morceaux)) if morceaux \
+            else ""
+        if not any(e.joignable for e in autres):
+            texte += html.escape(
+                ". Une base absente de cette liste n'est pas lue : sa "
+                "variable sur Render doit s'appeler DATABASE_URL_<NOM> et sa "
+                "valeur commencer par postgresql://", quote=False)
+        return texte
+
+
+def _sans_identifiants(texte: str) -> str:
+    """Une raison d'échec affichable : aucune URL complète, aucun mot de
+    passe."""
+    texte = re.sub(r"\b[a-z][a-z0-9+.-]*://\S+",
+                   lambda m: postgres._sans_secret(m.group(0)), texte,
+                   flags=re.I)
+    texte = re.sub(r"\b(password|pwd)\s*=\s*\S+", r"\1=…", texte,
+                   flags=re.I)
+    return texte[:120]
 
 
 def _ouvrir_postgres(url: str, *, ecriture: bool):

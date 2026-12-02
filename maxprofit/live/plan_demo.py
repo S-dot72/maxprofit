@@ -2924,6 +2924,16 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
                if a.get("bougie_excessive") else "")
             + (f", {a['heure_consommee']} heure déjà dans le sens du trade"
                if a.get("heure_consommee") else "")
+            # Le 02/12 : 11 signaux, 4 + 2 écartés, 1 retenu — les 4 autres,
+            # écartés sur un niveau évident, à une heure évitée ou par un
+            # critère, n'apparaissaient nulle part.
+            + (f", {a['niveau_evident']} sur un niveau évident"
+               if a.get("niveau_evident") else "")
+            + (f", {a['heure_evitee']} à une heure évitée"
+               if a.get("heure_evitee") else "")
+            + "".join(f", {v} par le critère {k[len('critere_'):]}"
+                      for k, v in sorted(a.items())
+                      if k.startswith("critere_") and v)
             + f" ; {a.get('retenus', 0)} "
             f"retenu(s), {a.get('independance', 0)} pas reporté(s) "
             f"(indépendance), {a.get('ordres', 0)} ordre(s).")
