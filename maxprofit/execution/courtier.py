@@ -680,6 +680,38 @@ class CourtierDemo:
                 return None
             time.sleep(0.5)
 
+    def ordres_jumeaux(self, execution: Execution,
+                       fenetre_sec: float = 30.0) -> list[dict]:
+        """Les ordres du compte identiques à `execution` — même actif, même
+        sens, même mise, ouverts à moins de `fenetre_sec` — sauf lui.
+
+        Le broker diffuse chaque clôture à tous les sockets du compte : un
+        ordre passé par un AUTRE programme y apparaît aussi. Horloge du
+        broker des deux côtés : sans heure d'ouverture du broker, rien n'est
+        comparé."""
+        if not execution.accepte or execution.order_id is None:
+            return []
+        ouverture_ms = execution.ouverture_ts_ms
+        if ouverture_ms is None and execution.accepte_ts_ms is not None \
+                and execution.decalage_broker_ms is not None:
+            ouverture_ms = execution.accepte_ts_ms + execution.decalage_broker_ms
+        if ouverture_ms is None:
+            return []
+        vus = {str(execution.order_id)}
+        jumeaux = []
+        for deal in self._deals_connus():
+            lu = execution_depuis_deal(dict(deal))
+            if lu is None or lu.order_id in vus:
+                continue
+            if (lu.pair != execution.pair or lu.sens != execution.sens
+                    or abs(lu.mise - execution.mise) > 0.005
+                    or abs(lu.ouverture_ts_ms - ouverture_ms)
+                    > fenetre_sec * 1000):
+                continue
+            vus.add(lu.order_id)
+            jumeaux.append(deal)
+        return jumeaux
+
     def _deals_connus(self) -> list[dict]:
         g = self._globals
         deals: list[dict] = []

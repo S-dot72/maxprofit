@@ -53,6 +53,7 @@ en direct.
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import threading
@@ -830,6 +831,11 @@ class CoursePlanDemo:
         self._alerter = alerter
         #: L'alerte « mise relevée au minimum » n'est donnée qu'une fois.
         self._mise_minimale_signalee = False
+        #: Le bail de la course (`hosting/bail.py`), posé par le service : sans
+        #: lui, aucun ordre ne part. `None` hors production (tests, outils).
+        self.bail = None
+        self._alerte_bail_ts = 0.0
+        self._alerte_jumeaux_ts = 0.0
         #: Appelé quand un état doit être figé sans attendre la fin du tour.
         #: Posé par `fabriquer_course`, qui seul connaît la connexion.
         self._sauver = None
@@ -1782,6 +1788,12 @@ class CoursePlanDemo:
                 "superpose pas. Le plan est séquentiel.",
                 paire, sens, mise, max(0, expire - int(time.time())))
             return
+        # ⚠ UNE SEULE INSTANCE PASSE DES ORDRES (02/12 : chaque ordre partait
+        # deux fois, un second bot jouait les mêmes signaux). Sans le bail de
+        # la base partagée, rien ne part.
+        if self.bail is not None and not self.bail.prendre():
+            self._un_autre_bot_tient_la_course()
+            return
         if self.etat.session is None:
             self.etat.session = Session(echelle=self._echelle())
             self.etat.solde_ouverture_session = self.etat.solde
@@ -1882,6 +1894,7 @@ class CoursePlanDemo:
         self._envoyer_le_graphique(signal, sens, mise, session.pas_joues + 1,
                                    session.echelle.pas_max, ctx, execution)
         execution = self.courtier.denouer(execution)
+        self._signaler_les_jumeaux(execution)
         self._pas_de_la_session.append(
             (signal.pair, sens, ctx, execution.resultat or "unknown"))
         if not journalise:
@@ -2398,6 +2411,52 @@ class CoursePlanDemo:
             self._sauver()
         except Exception:                        # noqa: BLE001
             log.exception("État non sauvegardé")
+
+    def _un_autre_bot_tient_la_course(self) -> None:
+        """Le bail est tenu ailleurs : le dire, une fois par heure."""
+        log.error("Bail de la course tenu par une autre instance (%s) : "
+                  "aucun ordre ne part d'ici.",
+                  getattr(self.bail, "autre", None))
+        maintenant = time.time()
+        if maintenant - self._alerte_bail_ts < 3600:
+            return
+        self._alerte_bail_ts = maintenant
+        autre = getattr(self.bail, "autre", None)
+        qui = (f" (instance {html.escape(str(autre[0]), quote=False)}, "
+               f"depuis le {time.strftime('%d/%m %H:%M', time.gmtime(autre[1]))}"
+               f" UTC)" if autre else "")
+        self._prevenir(
+            f"⚠️ <b>Deux bots sur le même compte</b> : une autre instance "
+            f"tient la course{qui}. Celle-ci ne passe aucun ordre, pour ne "
+            f"pas les doubler. Arrêtez l'instance qui ne doit pas tourner : "
+            f"autre service Render, ordinateur, autre session.")
+
+    def _signaler_les_jumeaux(self, execution) -> None:
+        """Un ordre identique au nôtre, que nous n'avons pas passé : un
+        autre programme joue les mêmes signaux sur ce compte. Le bail ne
+        retient qu'un bot à jour ; ce constat les voit tous."""
+        try:
+            jumeaux = self.courtier.ordres_jumeaux(execution)
+        except Exception:                        # noqa: BLE001
+            log.debug("Ordres jumeaux non cherchés", exc_info=True)
+            return
+        if not jumeaux:
+            return
+        log.error("Ordre %s doublé chez le broker : %d jumeau(x) %s.",
+                  execution.order_id, len(jumeaux),
+                  [d.get("id") for d in jumeaux])
+        maintenant = time.time()
+        if maintenant - self._alerte_jumeaux_ts < 3600:
+            return
+        self._alerte_jumeaux_ts = maintenant
+        paire = html.escape(execution.pair.replace("_otc", ""), quote=False)
+        self._prevenir(
+            f"⚠️ <b>Ordre doublé</b> : le compte a reçu {len(jumeaux)} autre(s) "
+            f"ordre(s) identique(s) au nôtre ({paire} "
+            f"{execution.sens.upper()}, {execution.mise:.2f} $, même minute), "
+            f"absent(s) du journal de cette instance. Le plus probable : un "
+            f"autre bot tourne avec le même jeton. Tant qu'il tourne, chaque "
+            f"ordre part deux fois : arrêtez-le.")
 
     def _prevenir(self, message: str) -> None:
         """Alerter ne doit jamais pouvoir faire tomber la course."""

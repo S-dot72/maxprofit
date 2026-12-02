@@ -512,10 +512,18 @@ async def _servir(args) -> int:
         # rattrapent pas, dix jours de course si.
         envoyer_image = None if bot is None else _image_synchrone(bot)
 
+        # Le bail de la course (02/12 : chaque ordre partait deux fois, un
+        # second bot jouait les mêmes signaux) : une seule instance passe des
+        # ordres, celle qui tient le bail dans la base partagée.
+        from maxprofit.hosting.bail import Bail
+        bail = Bail(_ouvrir_en_ecriture)
+
         def _fabriquer_la_course(alerter):
             course_construite = _construire_la_course(alerter)
             # L'image M1 de chaque ordre, sur Telegram.
             course_construite._envoyer_image = envoyer_image
+            course_construite.bail = bail
+            bail.demarrer()
             return course_construite
 
         def _construire_la_course(alerter):
@@ -692,6 +700,10 @@ async def _servir(args) -> int:
             # rien, mais lui demander de s'arrêter lui laisse le temps de
             # sauver son état après le pas en cours.
             course.arreter()
+            # Libéré tout de suite : l'instance du déploiement suivant n'attend
+            # pas son expiration pour passer des ordres.
+            bail.arreter()
+            await asyncio.to_thread(bail.liberer)
             for tache in taches[1:]:
                 tache.cancel()
             await asyncio.gather(*taches[1:], return_exceptions=True)
