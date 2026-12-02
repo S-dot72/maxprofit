@@ -40,6 +40,10 @@ def test_chaque_signal_ecarte_dit_son_motif():
             "1 retenu(s)") in texte
     assert "sans_obstacle" not in texte
     assert "niveau évident" not in texte_activite({"vues": 3}, 3)
+    texte = texte_activite({"signaux": 6, "bougie_moyenne": 2,
+                            "vagues_longues": 1, "retenus": 3}, 3)
+    assert ("2 bougie(s) d'entrée moyenne(s) (F1), 1 vagues trop longues "
+            "(F3) ; 3 retenu(s)") in texte
     # Depuis le 02/12, ces deux filtres marquent au lieu d'écarter.
     texte = texte_activite({"signaux": 5, "niveau_evident_marque": 2,
                             "heure_evitee_marque": 1, "retenus": 4}, 3)

@@ -127,6 +127,47 @@ def test_sur_un_niveau_evident_le_signal_est_marque_et_joue(course,
     assert course.etat.activite_depuis(48)["niveau_evident"] == 1
 
 
+def test_f1_ecarte_la_bougie_d_entree_moyenne(course, monkeypatch):
+    """02/12 : « des filtres qui augmentent nos pourcentages de gain qui
+    éliminent des ordres ». F1 écarte une bougie d'entrée de 1,02 à 1,36 fois
+    la médiane des 15 précédentes (bornes : 1,02 compris, 1,36 exclu)."""
+    monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
+    ctx = {"heure_utc": 10.0}
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: dict(ctx))
+    for taille, ecarte in ((1.02, True), (1.3599, True), (1.0199, False),
+                           (1.36, False), (None, False)):
+        ctx.pop("taille_bougie", None)
+        if taille is not None:
+            ctx["taille_bougie"] = taille
+        retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+        assert (retenu is None) is ecarte, taille
+    assert course.etat.activite_depuis(48)["bougie_moyenne"] == 2
+    monkeypatch.setattr(plan_demo, "BOUGIE_ENTREE_EXCLUE", None)
+    ctx["taille_bougie"] = 1.2
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is not None
+
+
+def test_f3_ecarte_les_vagues_trop_longues(course, monkeypatch):
+    """F3 écarte les vagues du ZigZag de 31 minutes ou plus ; le rythme
+    part avec l'ordre dans son contexte."""
+    import maxprofit.strategies.zones_zigzag as zz
+    monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: {"heure_utc": 10.0})
+    for rythme, ecarte in ((31.0, True), (45.0, True), (30.9, False),
+                           (None, False)):
+        monkeypatch.setattr(zz, "rythme_minutes", lambda b, r=rythme: r)
+        retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+        assert (retenu is None) is ecarte, rythme
+        if retenu is not None and rythme is not None:
+            assert retenu[1]["rythme_zigzag"] == rythme
+    assert course.etat.activite_depuis(48)["vagues_longues"] == 2
+    monkeypatch.setattr(plan_demo, "VAGUES_MAX_MINUTES", None)
+    monkeypatch.setattr(zz, "rythme_minutes", lambda b: 60.0)
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is not None
+
+
 def _ordre(i, gagne, **ctx):
     from maxprofit.execution.journal import Execution
     return Execution(

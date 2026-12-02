@@ -157,6 +157,22 @@ NIVEAUX_EVIDENTS_EVITES = True
 #: jugement des niveaux évidents auraient demandé trois à six mois. Avenant du
 #: 02/12 dans docs/preinscription_niveaux_evidents.md.
 FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident"})
+#: Demandé le 02/12 : « Je veux des filtres qui augmentent nos pourcentages de
+#: gain qui éliminent des ordres ». Les deux candidats les plus réguliers de
+#: /experiences du 01/12, dont le pire tiers perdait sur les deux périodes du
+#: rejeu, ÉCARTENT dans la course AVANT leur confirmation (la course est en
+#: démo) :
+#: - F1, la bougie d'entrée de 1,02 à 1,36 fois la médiane des 15 précédentes
+#:   (45,1 % puis 43,4 % ; sans elle, 51,2 % puis 56,7 %) ;
+#: - F3, les vagues du ZigZag de 31 minutes ou plus (41,7 % puis 46,8 % ; sans
+#:   elles, 53,3 % puis 55,0 %).
+#: Leur épreuve sur des entrées neuves continue dans /experiences (gel
+#: c009b27d) : elle juge les entrées rejouées, quoi que fasse la course. S'ils
+#: n'y sont pas confirmés, ils sont retirés (avenant du 02/12 dans
+#: docs/preinscription_filtres.md). `None` les coupe.
+BOUGIE_ENTREE_EXCLUE: tuple[float, float] | None = (1.02, 1.36)
+VAGUES_MAX_MINUTES: float | None = 31.0
+
 #: Le regard sur les ordres marqués : 100 ordres marqués par un filtre, ou le
 #: 31/12 00:00 UTC au plus tard. Avant, /bilan ne donne que des comptes.
 REGARD_MARQUES_ORDRES = 100
@@ -1341,6 +1357,24 @@ class CoursePlanDemo:
                      "(%+.2f amplitudes).", paire, signal.direction.name,
                      ctx["mouvement_heure"])
             return None
+        if BOUGIE_ENTREE_EXCLUE is not None:
+            taille = ctx.get("taille_bougie")
+            if taille is not None and \
+                    BOUGIE_ENTREE_EXCLUE[0] <= taille < BOUGIE_ENTREE_EXCLUE[1]:
+                self.etat.noter("bougie_moyenne")
+                log.info("%s %s écarté (F1) : bougie d'entrée %.2f fois la "
+                         "médiane.", paire, signal.direction.name, taille)
+                return None
+        if VAGUES_MAX_MINUTES is not None:
+            from maxprofit.strategies.zones_zigzag import rythme_minutes
+            rythme = rythme_minutes(bougies)
+            if rythme is not None:
+                ctx["rythme_zigzag"] = round(rythme, 1)
+                if rythme >= VAGUES_MAX_MINUTES:
+                    self.etat.noter("vagues_longues")
+                    log.info("%s %s écarté (F3) : vagues du ZigZag de %.0f "
+                             "min.", paire, signal.direction.name, rythme)
+                    return None
         # Les critères de validation sont MESURÉS sur chaque signal, exigés
         # ou non : ils partent avec l'ordre dans son contexte, et /bilan
         # compare sur de vrais ordres ceux qui les remplissaient et les
@@ -2953,6 +2987,10 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
             # Le 02/12 : 11 signaux, 4 + 2 écartés, 1 retenu — les 4 autres,
             # écartés sur un niveau évident, à une heure évitée ou par un
             # critère, n'apparaissaient nulle part.
+            + (f", {a['bougie_moyenne']} bougie(s) d'entrée moyenne(s) (F1)"
+               if a.get("bougie_moyenne") else "")
+            + (f", {a['vagues_longues']} vagues trop longues (F3)"
+               if a.get("vagues_longues") else "")
             + (f", {a['niveau_evident']} sur un niveau évident"
                if a.get("niveau_evident") else "")
             + (f", {a['heure_evitee']} à une heure évitée"
