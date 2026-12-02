@@ -27,6 +27,21 @@ def test_les_compteurs_sont_ranges_par_heure_et_cumules():
     assert "<" not in texte
 
 
+def test_chaque_signal_ecarte_dit_son_motif():
+    """Le 02/12, la ligne disait 11 signaux, 4 + 2 écartés et 1 retenu :
+    les 4 autres (niveau évident, heure évitée, critère) n'apparaissaient
+    nulle part."""
+    a = {"vues": 4304, "signaux": 11, "contre_heure": 4, "lecon": 2,
+         "niveau_evident": 3, "heure_evitee": 1, "critere_sans_obstacle": 0,
+         "critere_pivot_zigzag": 2, "retenus": 1, "ordres": 1}
+    texte = texte_activite(a, 12)
+    assert ("4 contre l'heure en cours, 2 par une leçon, 3 sur un niveau "
+            "évident, 1 à une heure évitée, 2 par le critère pivot_zigzag ; "
+            "1 retenu(s)") in texte
+    assert "sans_obstacle" not in texte
+    assert "niveau évident" not in texte_activite({"vues": 3}, 3)
+
+
 def test_les_vieilles_heures_sont_oubliees():
     e = Etat(plan=_plan(), solde=250.0)
     e.noter("vues", ts_sec=int(time.time()) - 60 * 3600)

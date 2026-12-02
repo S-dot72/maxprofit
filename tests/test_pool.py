@@ -231,6 +231,43 @@ def test_une_synchro_reussie_se_date(deux_bases):
     assert _n(b, "candles") == 1
 
 
+def test_sans_releve_l_etat_dit_pourquoi_pour_chaque_base():
+    """Le 02/12, /etat disait « aucune relève » sans dire pourquoi, alors
+    qu'une base neuve venait d'être ajoutée sur Render : la raison de
+    chaque base se lit désormais dans /etat, sans secret."""
+    env = {"DATABASE_URL": U.format("active"),
+           "DATABASE_URL_WINTER": U.format("pleine"),
+           "DATABASE_URL_DECEMBRE": U.format("neuve")}
+    import maxprofit.store.pool as pool_mod
+    def sonde(nom, url):
+        if "pleine" in url:
+            return EtatBase(nom, url, False, quota_epuise=True,
+                            derniere_ts=5, raison="pleine (1010 Mo)")
+        if "neuve" in url:
+            return EtatBase(nom, url, False, raison=(
+                'connection to server at "ep-neuve.neon.tech" failed: FATAL: '
+                'password authentication failed for user "x" '
+                "postgresql://u:secret@ep-neuve.neon.tech/db password=secret"))
+        return EtatBase(nom, url, True, derniere_ts=9)
+    ancien = pool_mod.sonder
+    pool_mod.sonder = sonde
+    try:
+        rot = Rotation.au_demarrage(env)
+    finally:
+        pool_mod.sonder = ancien
+    assert rot.active.hote == "active" and rot.releve is None
+    ligne = rot.resume()
+    assert "⚠ aucune relève — au démarrage : " in ligne
+    assert "DATABASE_URL_WINTER (pleine) pleine (1010 Mo)" in ligne
+    assert "DATABASE_URL_DECEMBRE (neuve) injoignable : " in ligne
+    assert "password authentication failed" in ligne
+    assert "secret" not in ligne and "u:" not in ligne
+    assert "DATABASE_URL_&lt;NOM&gt;" in ligne
+    # Avec une relève joignable, rien ne change.
+    rot.releve = rot.etats[0]
+    assert "au démarrage" not in rot.resume()
+
+
 def test_au_demarrage_la_bascule_est_annoncee():
     env = {"DATABASE_URL": U.format("epuisee"),
            "DATABASE_URL_B": U.format("neuve"),
