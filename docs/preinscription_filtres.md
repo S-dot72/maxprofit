@@ -141,3 +141,28 @@ Tests : `tests/test_experiences.py`. Ils vérifient :
 - Benjamini-Hochberg et le bootstrap.
 
 Dix-sept erreurs injectées dans le code sont toutes détectées.
+
+## Avenant du 02/12 : F1 et F3 écartent déjà dans la course
+
+Demandé le 02/12 :
+
+> « Je veux des filtres qui augmentent nos pourcentages de gain qui
+> éliminent des ordres »
+
+F1 et F3 sont les deux filtres dont le pire tiers perdait sur les deux
+périodes du rejeu. La course étant en démo, ils écartent ses signaux **avant
+leur confirmation** (`BOUGIE_ENTREE_EXCLUE` et `VAGUES_MAX_MINUTES` dans
+`maxprofit/live/plan_demo.py`) :
+- **F1** écarte une bougie d'entrée de 1,02 à 1,36 fois la médiane des 15
+  précédentes. Sur le rejeu, ce tiers gagnait 45,1 % puis 43,4 % ; sans lui,
+  la référence gagnait 51,2 % puis 56,7 %.
+- **F3** écarte les vagues du ZigZag de 31 minutes ou plus, avec la même
+  fonction que le rejeu. Ce tiers gagnait 41,7 % puis 46,8 % ; sans lui,
+  53,3 % puis 55,0 %.
+
+Leur réunion n'a pas été mesurée. Chacun retire environ un tiers des
+entrées ; ensemble, ils en retirent environ la moitié.
+
+L'épreuve ci-dessus n'en dépend pas : elle juge les entrées confirmées
+rejouées sur nos bougies, quoi que fasse la course. Au regard, un filtre non
+confirmé est retiré de la course. Un filtre confirmé y reste.
