@@ -1,0 +1,55 @@
+{
+  "objet": "L'engulfing joué tout de suite, une minute : une bougie englobante haussière annonce-t-elle la hausse de la minute suivante (et une baissière, la baisse) au-delà du point mort de 52,0833 %, hors échantillon ?",
+  "demande": "02/12 : « Essaie une étude à une tout suite après l'engulfing bougie englobante haussière trade à la hausse une minute de même pour baissière ». L'étude /engulfing (gel précédent) jouait autre chose : le retour au niveau d'ouverture de la bougie englobée, dans le sens opposé",
+  "donnees": {
+    "bougies": "candles M1 complètes, lues sur la relève (ou l'archive) ; un jour divergent est lu sur la base qui en a le plus de lignes",
+    "ticks": "tick_paths, mêmes règles ; un jour vide est relu sur l'autre base",
+    "payouts": "payouts (points de changement), mêmes règles",
+    "paires": "toutes les paires qui ont des bougies M1 dans la période",
+    "debut_utc": "2026-10-06T00:00:00Z",
+    "fin_exploration_utc": "2026-11-03T00:00:00Z",
+    "fin_validation": "début du jour UTC du lancement : seuls des jours complets sont lus"
+  },
+  "motif": {
+    "c1_c2": "c1 est la bougie englobée, c2 la bougie englobante ; minutes consécutives, toutes deux complètes ; exactement la définition de /engulfing (engulfing.motif)",
+    "haussier": "c1 rouge (close < open), c2 verte (close > open), open(c2) ≤ close(c1), close(c2) ≥ open(c1), corps de c2 strictement plus grand que celui de c1",
+    "baissier": "c1 verte, c2 rouge, open(c2) ≥ close(c1), close(c2) ≤ open(c1), corps de c2 strictement plus grand que celui de c1",
+    "corps_seulement": "les mèches n'entrent pas dans l'englobement"
+  },
+  "sens": {
+    "comme_indique": "englobante haussière : achat (hausse) ; englobante baissière : vente (baisse)",
+    "inverse": "le sens opposé"
+  },
+  "execution": {
+    "decision": "à la clôture de c2",
+    "entree": "dernier tick connu 2 s après la décision, daté de 10 s au plus",
+    "sortie": "dernier tick connu 60 s après l'entrée (62 s après la décision), daté de 10 s au plus",
+    "continuite": "les minutes de l'entrée à la sortie ont leur chemin de ticks",
+    "issue": "hausse si la sortie dépasse strictement l'entrée, baisse si elle est strictement en dessous, égalité sinon ; une égalité est une perte",
+    "jouable": "dernier payout du flux relevé au plus tard à l'entrée ≥ 84",
+    "periode_et_bloc": "ceux du jour UTC de l'entrée ; la dépendance entre décisions voisines est prise en compte par le bootstrap par blocs paire × jour"
+  },
+  "cases": {
+    "tous": "tous les engulfings",
+    "haussiers": "les englobantes haussières seulement",
+    "baissiers": "les englobantes baissières seulement",
+    "c2_petit": "corps de c2 < 1,5 fois le corps médian des 50 bougies qui précèdent c1",
+    "c2_moyen": "corps de c2 de 1,5 à 3 fois ce corps médian (1,5 compris, 3 exclu)",
+    "c2_grand": "corps de c2 ≥ 3 fois ce corps médian",
+    "corps_median": "médiane des corps |close − open| des 50 bougies qui précèdent c1, consécutives et suivies de c1 ; sans elles, le motif ne compte que dans tous, haussiers et baissiers",
+    "choix_du_sens": "chaque case choisit en exploration entre « comme indiqué » et « à l'inverse » (à l'inverse s'il gagne strictement plus souvent), et garde ce choix en validation"
+  },
+  "selection": {
+    "exploration": "jours du 06/10 au 02/11 : une case est retenue si son sens choisi atteint 52,0833 % sur au moins 300 décisions jouables",
+    "validation": "jours du 03/11 à la veille du lancement : chaque case retenue est jugée dans son sens contre 52,0833 %, avec au moins 100 décisions ; p unilatérale du bootstrap par blocs paire × jour (1 000 tirages, graine 7) ; Benjamini-Hochberg à 10 % sur les cases jugées",
+    "verdict": "validée si BH la retient et que son taux dépasse 52,0833 % ; sinon non reproduite",
+    "confirmation": "une case validée n'est pas une stratégie : elle est gelée, puis confirmée sur des jours postérieurs au lancement, avant tout essai en démo"
+  },
+  "rapport": "aucune ventilation par heure ni par paire × heure (la confirmation EURJPY 22 h reste aveugle) ; pour chaque case et chaque période, les taux « comme indiqué » et « à l'inverse », le sens choisi, l'IC et le verdict ; combien de cases passeraient l'exploration par pur hasard ; le détail par paire des cases retenues ; les décisions écartées et leur motif ; les données lues",
+  "interdits": [
+    "lecture seule : aucune écriture en base, sortie en CSV seulement",
+    "aucun appel à l'exécution des ordres, aucun changement de la course, de la collecte, de ZoneH1, des échéances ni des configurations",
+    "aucune case, aucun délai ni aucun réglage ne s'ajoute ou ne se rechoisit après le gel",
+    "aucun argent réel sur une case validée avant sa confirmation, et pas même après sans un essai en démo"
+  ]
+}
