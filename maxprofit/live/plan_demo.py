@@ -148,6 +148,20 @@ HEURES_EVITEES_UTC = frozenset({2})
 #: à venir (docs/preinscription_niveaux_evidents.md).
 NIVEAUX_EVIDENTS_EVITES = True
 
+#: Depuis le 02/12, à la demande de l'utilisateur (« Fais donc ça ») : ces
+#: deux filtres MARQUENT au lieu d'écarter. La course est en démo : leurs
+#: signaux sont joués et étiquetés dans le contexte de l'ordre
+#: (`marque_heure_evitee`, `marque_niveau_evident`), et /bilan compare leurs
+#: résultats à ceux des autres ordres de la même période (`marquage`).
+#: Bloquer ne laissait qu'un ou deux ordres par jour, et les 200 ordres du
+#: jugement des niveaux évidents auraient demandé trois à six mois. Avenant du
+#: 02/12 dans docs/preinscription_niveaux_evidents.md.
+FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident"})
+#: Le regard sur les ordres marqués : 100 ordres marqués par un filtre, ou le
+#: 31/12 00:00 UTC au plus tard. Avant, /bilan ne donne que des comptes.
+REGARD_MARQUES_ORDRES = 100
+REGARD_MARQUES_UTC = 1798675200
+
 REFUS_AVANT_QUARANTAINE = 3
 
 #: Plafond de la quarantaine quand elle double. Vingt-quatre heures : au-delà
@@ -1279,16 +1293,28 @@ class CoursePlanDemo:
         if self._contre_l_heure_en_cours(paire, signal, ctx):
             self.etat.noter("contre_heure")
             return None
+        if FILTRES_MARQUES:
+            ctx["marquage"] = 1.0
         if int(ctx.get("heure_utc", -1)) in HEURES_EVITEES_UTC:
-            self.etat.noter("heure_evitee")
-            return None
+            if "heure_evitee" in FILTRES_MARQUES:
+                ctx["marque_heure_evitee"] = 1.0
+                self.etat.noter("heure_evitee_marque")
+            else:
+                self.etat.noter("heure_evitee")
+                return None
         if NIVEAUX_EVIDENTS_EVITES:
             motif = self._niveau_evident(paire, signal, bougies[-1])
             if motif:
-                self.etat.noter("niveau_evident")
-                log.info("%s %s écarté : %s.", paire, signal.direction.name,
-                         motif)
-                return None
+                if "niveau_evident" in FILTRES_MARQUES:
+                    ctx["marque_niveau_evident"] = 1.0
+                    self.etat.noter("niveau_evident_marque")
+                    log.info("%s %s marqué, joué quand même : %s.", paire,
+                             signal.direction.name, motif)
+                else:
+                    self.etat.noter("niveau_evident")
+                    log.info("%s %s écarté : %s.", paire,
+                             signal.direction.name, motif)
+                    return None
         if self._ecarte_par_une_lecon(paire, signal, ctx):
             self.etat.noter("lecon")
             return None
@@ -2934,9 +2960,19 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
             + "".join(f", {v} par le critère {k[len('critere_'):]}"
                       for k, v in sorted(a.items())
                       if k.startswith("critere_") and v)
+            + _texte_des_marques(a)
             + f" ; {a.get('retenus', 0)} "
             f"retenu(s), {a.get('independance', 0)} pas reporté(s) "
             f"(indépendance), {a.get('ordres', 0)} ordre(s).")
+
+
+def _texte_des_marques(a: dict[str, int]) -> str:
+    """« ; marqués et joués : 3 sur un niveau évident, 1 à une heure
+    évitée » : les signaux que les filtres en marquage auraient écartés."""
+    morceaux = [f"{a[cle]} {libelle}" for cle, libelle in (
+        ("niveau_evident_marque", "sur un niveau évident"),
+        ("heure_evitee_marque", "à une heure évitée")) if a.get(cle)]
+    return " ; marqués et joués : " + ", ".join(morceaux) if morceaux else ""
 
 
 def nouveau_jour(etat: Etat) -> None:
@@ -3128,6 +3164,55 @@ def _lignes_8e(ordres, ligne) -> list[str]:
         sortie.append(ligne("8e ✅ gardés", gardes))
     if ecartes:
         sortie.append(ligne("8e ⛔ qu'il aurait écartés", ecartes))
+    return sortie
+
+
+def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
+    """Les deux filtres en marquage depuis le 02/12 : les ordres qu'ils
+    auraient écartés, joués et étiquetés, contre les autres ordres de la
+    même période. Avant le regard (100 ordres marqués par un filtre, ou le
+    31/12), des comptes seulement ; au regard, les taux et le verdict."""
+    from math import erfc, sqrt
+
+    periode = [e for e in ordres
+               if (e.brut or {}).get("contexte", {}).get("marquage")]
+    if not periode:
+        return []
+    sortie = ["\n<b>Filtres en marquage</b> (depuis le 02/12 : leurs "
+              "signaux sont joués et étiquetés)"]
+    for cle, nom in (("marque_niveau_evident", "Niveau évident"),
+                     ("marque_heure_evitee", "02 h UTC")):
+        marques = [e for e in periode
+                   if (e.brut or {}).get("contexte", {}).get(cle)]
+        autres = [e for e in periode
+                  if not (e.brut or {}).get("contexte", {}).get(cle)]
+        if (len(marques) < REGARD_MARQUES_ORDRES
+                and maintenant_sec < REGARD_MARQUES_UTC):
+            sortie.append(
+                f"{nom} : {len(marques)} ordre(s) marqué(s) sur "
+                f"{len(periode)} ; aucun taux avant le regard "
+                f"({REGARD_MARQUES_ORDRES} ordres marqués ou le 31/12)")
+            continue
+        if len(marques) < 20 or len(autres) < 20:
+            sortie.append(f"{nom} : {len(marques)} ordre(s) marqué(s), "
+                          f"{len(autres)} non marqué(s) : trop peu pour "
+                          "conclure")
+            continue
+        sortie += [ligne(f"{nom} ⚑ marqués", marques),
+                   ligne(f"{nom}, non marqués", autres)]
+        n1, n2 = len(marques), len(autres)
+        p1 = sum(e.resultat == "win" for e in marques) / n1
+        p2 = sum(e.resultat == "win" for e in autres) / n2
+        p = (p1 * n1 + p2 * n2) / (n1 + n2)
+        ecart = sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
+        z = (p2 - p1) / ecart if ecart else 0.0
+        p_uni = 0.5 * erfc(z / sqrt(2))
+        sortie.append(
+            f"→ les ordres marqués perdent nettement plus (p = {p_uni:.3f}) : "
+            "le protocole rétablit le filtre bloquant, sur votre accord"
+            if p_uni <= 0.05 else
+            f"→ pas d'écart établi (p = {p_uni:.3f}) : le filtre n'est pas "
+            "rétabli, ses signaux restent joués")
     return sortie
 
 
@@ -3358,6 +3443,7 @@ def texte_du_bilan(executions, maintenant_sec: int,
         lignes.append("\n<b>Par pas</b> (ordres récents seulement)")
         lignes += [ligne(f"pas {k}", v) for k, v in sorted(par_pas.items())]
     lignes += _lignes_8e(ordres, ligne)
+    lignes += _lignes_marques(ordres, ligne, maintenant_sec)
     lignes += _lignes_series(ordres)
     lignes += texte_des_ouvertures(ordres)
     par_paire: dict[str, list] = {}
