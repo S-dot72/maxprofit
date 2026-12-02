@@ -36,3 +36,46 @@ trouve côté soutien à moins de 0,5 amplitude moyenne de l'entrée.
   - entre 52,08 % et 55 % : utile, objectif non atteint ;
   - < 52,08 % : règle retirée.
 - Le compteur `niveau_evident` de la course dit combien de signaux elle écarte.
+
+## Avenant du 02/12 : marquer au lieu d'écarter
+
+Demandé le 02/12 (« Fais donc ça »), après plus de 10 h sans ordre. Avec
+la règle de l'heure en cours et la leçon, les filtres ne laissaient passer que
+9 à 16 % des signaux de la stratégie, contre 42 % avant le 27/11. À un ou deux
+ordres par jour, les 200 ordres du jugement ci-dessus auraient demandé trois à
+six mois. Le filtre bloquait donc sa propre évaluation.
+
+La course est en démo. Depuis cet avenant, ce filtre et celui de 02 h UTC
+(28/11 : 37,2 % puis 37,5 % sur deux périodes) **marquent au lieu d'écarter**
+(`FILTRES_MARQUES` dans `maxprofit/live/plan_demo.py`) :
+
+- **Étiquettes** : un signal qu'ils auraient écarté est joué. Son ordre porte
+  `marque_niveau_evident` ou `marque_heure_evitee` dans son contexte.
+- **Délimitation** : tout ordre décidé depuis cet avenant porte `marquage`,
+  ce qui délimite la comparaison.
+- **`/etat`** : il compte ces signaux comme « marqués et joués », et non
+  plus comme écartés.
+- **`/bilan`** : il compare les ordres marqués aux ordres non marqués de la
+  même période.
+
+Le jugement remplace celui de la section précédente :
+
+- **Population** : les ordres réels dénoués décidés depuis l'avenant
+  (`marquage`), pour chaque filtre séparément.
+- **Regard** : à 100 ordres marqués par le filtre, ou le 31/12 00:00 UTC au
+  plus tard. Avant, `/bilan` ne montre que des comptes, aucun taux.
+- **Test** : test unilatéral sur deux proportions, qui demande si les ordres
+  marqués gagnent moins souvent que les non marqués.
+- **Verdict** :
+  - p ≤ 0,05 : les ordres marqués perdent nettement plus, et le protocole
+    rétablit le filtre bloquant, sur l'accord de l'utilisateur ;
+  - p > 0,05 : pas d'écart établi, le filtre n'est pas rétabli et ses
+    signaux restent joués ;
+  - moins de 20 ordres marqués ou non marqués au regard : trop peu pour
+    conclure.
+- **Puissance** : elle est faible. Avec 100 ordres marqués et autant d'autres,
+  un vrai écart de 10 points n'est détecté qu'environ quatre fois sur dix. Le
+  filtre de 02 h UTC ne touche que 5 % des signaux : au 31/12, il aura trop
+  peu d'ordres marqués pour conclure.
+
+La règle de l'heure en cours, la leçon et les autres filtres ne changent pas.

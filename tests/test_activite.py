@@ -40,6 +40,11 @@ def test_chaque_signal_ecarte_dit_son_motif():
             "1 retenu(s)") in texte
     assert "sans_obstacle" not in texte
     assert "niveau évident" not in texte_activite({"vues": 3}, 3)
+    # Depuis le 02/12, ces deux filtres marquent au lieu d'écarter.
+    texte = texte_activite({"signaux": 5, "niveau_evident_marque": 2,
+                            "heure_evitee_marque": 1, "retenus": 4}, 3)
+    assert ("; marqués et joués : 2 sur un niveau évident, 1 à une heure "
+            "évitée ; 4 retenu(s)") in texte
 
 
 def test_les_vieilles_heures_sont_oubliees():

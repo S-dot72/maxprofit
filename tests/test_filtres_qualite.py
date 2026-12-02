@@ -85,12 +85,95 @@ def test_le_rejeu_juge_les_memes_filtres():
     assert EXCLUSION_HEURE[2] == MOUVEMENT_HEURE_MAX
 
 
-def test_la_course_ne_trade_pas_a_2_h_utc(course, monkeypatch):
-    """28/11 : 37,2 % puis 37,5 % sur deux périodes distinctes à 02 h UTC."""
+def test_a_2_h_utc_le_signal_est_marque_et_joue(course, monkeypatch):
+    """28/11 : 37,2 % puis 37,5 % à 02 h UTC sur deux périodes ; depuis le
+    02/12, le filtre MARQUE au lieu d'écarter (« Fais donc ça »)."""
+    monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
     ctx = {"heure_utc": 2.0}
     monkeypatch.setattr(plan_demo, "contexte_du_signal",
                         lambda *a, **k: dict(ctx))
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert retenu is not None
+    assert retenu[1]["marque_heure_evitee"] == 1.0
+    assert retenu[1]["marquage"] == 1.0
+    activite = course.etat.activite_depuis(48)
+    assert activite["heure_evitee_marque"] == 1
+    assert "heure_evitee" not in activite
+    ctx["heure_utc"] = 3.0
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert "marque_heure_evitee" not in retenu[1]
+    assert retenu[1]["marquage"] == 1.0
+    # Sans marquage, le filtre écarte comme avant.
+    monkeypatch.setattr(plan_demo, "FILTRES_MARQUES", frozenset())
+    ctx["heure_utc"] = 2.0
     assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
     assert course.etat.activite_depuis(48)["heure_evitee"] == 1
-    ctx["heure_utc"] = 3.0
-    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is not None
+
+
+def test_sur_un_niveau_evident_le_signal_est_marque_et_joue(course,
+                                                           monkeypatch):
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: {"heure_utc": 10.0})
+    monkeypatch.setattr(course, "_niveau_evident",
+                        lambda *a: "zone sur un creux M15")
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert retenu is not None
+    assert retenu[1]["marque_niveau_evident"] == 1.0
+    activite = course.etat.activite_depuis(48)
+    assert activite["niveau_evident_marque"] == 1
+    assert activite["retenus"] == 1 and "niveau_evident" not in activite
+    monkeypatch.setattr(plan_demo, "FILTRES_MARQUES", frozenset())
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
+    assert course.etat.activite_depuis(48)["niveau_evident"] == 1
+
+
+def _ordre(i, gagne, **ctx):
+    from maxprofit.execution.journal import Execution
+    return Execution(
+        pair="EURUSD_otc", sens="call", mise=1.6,
+        signal_ts_ms=1_789_000_000_000 + i, prix_attendu=1.1,
+        payout_flux_pct=92.0, expiration_sec=900,
+        clic_ts_ms=1_789_000_000_000 + i * 1000, accepte=True,
+        accepte_ts_ms=1_789_000_000_000 + i * 1000, order_id=f"o{i}",
+        resultat="win" if gagne else "loose",
+        profit=1.47 if gagne else -1.6,
+        brut={"contexte": {"pas": 1, **ctx}})
+
+
+def test_le_bilan_des_ordres_marques_attend_son_regard():
+    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
+    avant = REGARD_MARQUES_UTC - 86400
+    ordres = ([_ordre(i, i % 3 == 0, marquage=1.0, marque_niveau_evident=1.0)
+               for i in range(30)]
+              + [_ordre(100 + i, i % 3 != 0, marquage=1.0) for i in range(60)]
+              + [_ordre(500 + i, True) for i in range(10)])
+    texte = texte_du_bilan(ordres, avant)
+    assert ("Niveau évident : 30 ordre(s) marqué(s) sur 90 ; aucun taux "
+            "avant le regard") in texte
+    assert "02 h UTC : 0 ordre(s) marqué(s) sur 90" in texte
+    assert "⚑" not in texte
+    # Au regard (le 31/12) : les taux, et le verdict.
+    texte = texte_du_bilan(ordres, REGARD_MARQUES_UTC)
+    assert "Niveau évident ⚑ marqués : 10/30" in texte
+    assert "Niveau évident, non marqués : 40/60" in texte
+    assert "perdent nettement plus" in texte
+    assert "02 h UTC : 0 ordre(s) marqué(s), 90 non marqué(s) : trop peu" \
+        in texte
+    # À 100 ordres marqués, le regard vient avant la date ; un écart
+    # nul ne rétablit rien.
+    egal = ([_ordre(i, i % 2 == 0, marquage=1.0, marque_heure_evitee=1.0)
+             for i in range(100)]
+            + [_ordre(200 + i, i % 2 == 0, marquage=1.0) for i in range(100)])
+    texte = texte_du_bilan(egal, avant)
+    assert "02 h UTC ⚑ marqués : 50/100" in texte
+    assert "pas d'écart établi" in texte
+    # Assez d'ordres marqués mais trop peu d'autres : pas de conclusion.
+    peu = ([_ordre(i, False, marquage=1.0, marque_niveau_evident=1.0)
+            for i in range(25)]
+           + [_ordre(100 + i, True, marquage=1.0) for i in range(10)])
+    texte = texte_du_bilan(peu, REGARD_MARQUES_UTC)
+    assert ("Niveau évident : 25 ordre(s) marqué(s), 10 non marqué(s) : trop "
+            "peu pour conclure") in texte
+    # Sans ordre de la période de marquage : aucune section.
+    assert "Filtres en marquage" not in texte_du_bilan(
+        [_ordre(i, True) for i in range(5)], avant)
