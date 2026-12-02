@@ -424,6 +424,10 @@ async def _servir(args) -> int:
                 _zones, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
             bot._zones_avancement = _zones_avancement
+            bot._engulfing1 = lambda argument: asyncio.to_thread(
+                _engulfing1, cfg.db,
+                getattr(_course.get("sup"), "_course", None), argument)
+            bot._engulfing1_avancement = _engulfing1_avancement
             bot._verifier = lambda argument: asyncio.to_thread(
                 _verifier, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
@@ -1267,6 +1271,29 @@ def _zones_avancement() -> str | None:
     """Où en est l'étude /zones en cours (lu en mémoire)."""
     from maxprofit.live import zones as zn
     return zn.avancement()
+
+
+def _engulfing1(chemin, course, argument: str = "", environ=None,
+                ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
+    """`/engulfing1 [essai] [active]` : l'engulfing joué tout de suite, une
+    minute, dans le sens de l'englobante ou à l'inverse (protocole
+    b8061b09), en lecture seule sur la relève ; `essai` : le contrôle
+    technique, sans aucun taux."""
+    from maxprofit.live import engulfing1 as e1
+    mots = argument.lower().split()
+    return _sur_la_releve(
+        chemin, "active" in mots, "⚡", "engulfing1",
+        "Essai /engulfing1" if "essai" in mots else "Engulfing à une minute",
+        lambda lue, active, nom: e1.etude(
+            lue, active, course, nom_lecture=nom, essai="essai" in mots,
+            version=version_deployee.commit()),
+        environ, ouvrir_url)
+
+
+def _engulfing1_avancement() -> str | None:
+    """Où en est l'étude /engulfing1 en cours (lu en mémoire)."""
+    from maxprofit.live import engulfing1 as e1
+    return e1.avancement()
 
 
 def _verifier(chemin, course, argument: str = "", environ=None,
