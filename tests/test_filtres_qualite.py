@@ -232,3 +232,149 @@ def test_le_prix_pas_etire_est_marque_et_joue(course, monkeypatch):
     ctx["position_bande"] = -0.7
     joue = course._evaluer_une_bougie("EURUSD_otc", _bougies())
     assert joue is not None and "marque_prix_pas_etire" not in joue[1]
+
+
+def test_les_trois_pistes_de_experiences_sont_marquees_et_jouees(
+        course, monkeypatch):
+    """03/12 : série étirée (F2), marché haché, ATR élevé — marqués à leur
+    seuil exact, joués, comptés ; une mesure absente ne marque rien."""
+    from maxprofit.apprentissage import indicateurs
+    assert {"serie_etiree", "marche_hache", "atr_eleve"} <= \
+        plan_demo.FILTRES_MARQUES
+    ctx = {"amplitude_serie": 1.40, "alternances_10": 5.0}
+    atr = {"atr_pct": 0.07}
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: dict(ctx))
+    monkeypatch.setattr(indicateurs, "indicateurs_a_l_entree",
+                        lambda *a, **k: dict(atr))
+    joue = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert joue is not None
+    for nom in ("serie_etiree", "marche_hache", "atr_eleve"):
+        assert joue[1]["marque_" + nom] == 1.0, nom
+    assert joue[1]["atr_pct"] == 0.07
+    activite = course.etat.activite_depuis(48)
+    assert (activite["serie_etiree_marque"], activite["marche_hache_marque"],
+            activite["atr_eleve_marque"]) == (1, 1, 1)
+    # Juste sous leur seuil : joué, rien de marqué.
+    ctx.update(amplitude_serie=1.39, alternances_10=4.0)
+    atr["atr_pct"] = 0.0699
+    joue = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert joue is not None
+    assert not any(k in joue[1] for k in ("marque_serie_etiree",
+                                         "marque_marche_hache",
+                                         "marque_atr_eleve"))
+    # Sans mesure : joué, rien de marqué, et pas d'ATR inventé.
+    ctx.clear()
+    atr.clear()
+    joue = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert joue is not None and "atr_pct" not in joue[1]
+    assert not any(k.startswith("marque_s") or k.startswith("marque_m")
+                   or k.startswith("marque_a") for k in joue[1])
+
+
+def test_la_marque_se_lit_dans_le_contexte_de_l_ordre():
+    m = plan_demo.marque
+    assert m("serie_etiree", {"amplitude_serie": 1.4}) is True
+    assert m("serie_etiree", {"amplitude_serie": 1.39}) is False
+    assert m("marche_hache", {"alternances_10": 5.0}) is True
+    assert m("marche_hache", {"alternances_10": 4.0}) is False
+    assert m("atr_eleve", {"atr_pct": 0.07}) is True
+    assert m("atr_eleve", {"atr_pct": 0.0699}) is False
+    assert m("prix_pas_etire", {"position_bande": -0.5}) is True
+    assert m("prix_pas_etire", {"position_bande": -0.586}) is False
+    assert m("essoufflement_adverse", {"essoufflement_adverse": 1.0}) is True
+    assert m("essoufflement_adverse", {"essoufflement_adverse": 0.0}) is False
+    for nom in ("serie_etiree", "marche_hache", "atr_eleve",
+                "prix_pas_etire", "essoufflement_adverse"):
+        assert m(nom, {}) is None, "sans sa mesure, l'ordre sort du jugement"
+        assert m(nom, {"marque_" + nom: 1.0}) is True, "la marque fait foi"
+    assert m("niveau_evident", {}) is False
+    assert m("niveau_evident", {"marque_niveau_evident": 1.0}) is True
+
+
+def test_chaque_filtre_se_juge_sur_les_ordres_qui_ont_sa_mesure():
+    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
+    avant = REGARD_MARQUES_UTC - 86400
+    ordres = ([_ordre(i, i % 10 < 3, marquage=1.0, amplitude_serie=2.0)
+               for i in range(30)]
+              + [_ordre(100 + i, i % 10 < 6, marquage=1.0,
+                        amplitude_serie=0.5) for i in range(50)]
+              # Des ordres d'avant la mesure : ni marqués, ni « non marqués ».
+              + [_ordre(300 + i, True, marquage=1.0) for i in range(20)]
+              # Le prix pas étiré, relu sur la mesure, sans marque posée.
+              + [_ordre(400 + i, False, marquage=1.0, position_bande=-0.3)
+                 for i in range(10)])
+    texte = texte_du_bilan(ordres, avant)
+    assert ("Série étirée (F2) : 30 ordre(s) marqué(s) sur 80 ; aucun taux "
+            "avant le regard") in texte
+    assert "Prix pas étiré : 10 ordre(s) marqué(s) sur 10" in texte
+    assert "Niveau évident : 0 ordre(s) marqué(s) sur 110" in texte
+    assert "ATR élevé" not in texte and "Marché haché" not in texte
+    texte = texte_du_bilan(ordres, REGARD_MARQUES_UTC)
+    assert "Série étirée (F2) ⚑ marqués : 9/30" in texte
+    assert "Série étirée (F2), non marqués : 30/50" in texte
+    assert texte.count("perdent nettement plus") == 1
+
+
+def test_la_combinaison_pre_inscrite_est_jugee_au_regard():
+    """Avenant du 02/12 (soir) : les ordres sans aucune des trois marques
+    (02 h, niveau évident, prix pas étiré) contre le reste, barre 55 %."""
+    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
+    avant = REGARD_MARQUES_UTC - 86400
+    nom = "Combinaison (ni 02 h, ni niveau évident, prix étiré)"
+
+    def lot(gains_propres, n_reste=60):
+        propres = [_ordre(i, i < gains_propres, marquage=1.0,
+                          position_bande=-0.7) for i in range(40)]
+        # 14 + 13 = 27 gains dans le reste (45 % sur 60).
+        reste = ([_ordre(100 + i, i < 14, marquage=1.0,
+                         position_bande=-0.7, marque_niveau_evident=1.0)
+                  for i in range(n_reste // 2)]
+                 + [_ordre(200 + i, i < 13, marquage=1.0,
+                           position_bande=-0.3)
+                    for i in range(n_reste - n_reste // 2)])
+        # Sans les trois mesures, un ordre reste hors de la combinaison,
+        # même marqué par l'une d'elles.
+        sans_mesure = ([_ordre(900 + i, True, marquage=1.0) for i in range(7)]
+                       + [_ordre(950 + i, False, marquage=1.0,
+                                 marque_niveau_evident=1.0)
+                          for i in range(3)])
+        return propres + reste + sans_mesure
+
+    texte = texte_du_bilan(lot(24), avant)
+    assert (f"{nom} : 40 ordre(s) sans aucune marque sur 100 ; aucun taux "
+            "avant le regard") in texte
+    assert "barre" not in texte
+    texte = texte_du_bilan(lot(24), REGARD_MARQUES_UTC)
+    assert f"{nom} ✓ sans marque : 24/40" in texte
+    assert f"{nom}, le reste : 27/60" in texte
+    assert "→ la combinaison atteint la barre de 55 %" in texte
+    # 24/40 = 60 % contre 52,08 % : z = 1,00, p unilatérale 0,158.
+    assert "contre le seuil de rentabilité : p = 0.158" in texte
+    texte = texte_du_bilan(lot(22), REGARD_MARQUES_UTC)
+    assert "→ la combinaison atteint la barre de 55 %" in texte, "55 % tout juste"
+    texte = texte_du_bilan(lot(21), REGARD_MARQUES_UTC)
+    assert "→ la combinaison reste sous la barre de 55 %" in texte
+    # 20 ordres propres tout juste : on conclut.
+    vingt = [o for o in lot(24) if o.order_id not in
+             {f"o{i}" for i in range(20, 40)}]
+    assert f"{nom} ✓ sans marque : 20/20" in texte_du_bilan(
+        vingt, REGARD_MARQUES_UTC)
+    # 100 ordres marqués : le regard vient avant la date.
+    texte = texte_du_bilan(lot(24, n_reste=100), avant)
+    assert f"{nom} ✓ sans marque : 24/40" in texte
+    # Trop peu d'ordres propres : pas de conclusion.
+    peu = [o for o in lot(24) if o.order_id not in
+           {f"o{i}" for i in range(25)}]
+    texte = texte_du_bilan(peu, REGARD_MARQUES_UTC)
+    assert f"{nom} : 15 ordre(s) sans marque, 60 marqué(s) : trop peu" \
+        in texte
+
+
+def test_la_ligne_d_activite_montre_toutes_les_marques():
+    texte = plan_demo._texte_des_marques({"serie_etiree_marque": 2,
+                                          "atr_eleve_marque": 1,
+                                          "niveau_evident_marque": 3})
+    assert texte == (" ; marqués et joués : 3 sur un niveau évident, 2 "
+                     "après une série étirée, 1 à ATR élevé")
+    assert plan_demo._texte_des_marques({}) == ""
