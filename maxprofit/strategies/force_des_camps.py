@@ -47,9 +47,19 @@ def faiblesse_adverse(bougies: Sequence[Candle], call: bool) -> bool:
     return False
 
 
+def essoufflement_adverse(bougies: Sequence[Candle], call: bool) -> bool:
+    """Les 3 derniers corps du camp ADVERSE (parmi les 6 dernières bougies)
+    rétrécissent. Mesuré le 02/12 sur le rejeu ZoneH1 : un PIÈGE — 50,2 % puis
+    44,2 % quand il est présent, contre 55,1 % puis 51,5 % sinon."""
+    adverses = [abs(b.close - b.open) for b in bougies[-6:]
+                if (b.close < b.open if call else b.close > b.open)][-3:]
+    return len(adverses) == 3 and adverses[0] > adverses[1] > adverses[2]
+
+
 def force_a_l_arrivee(bougies: Sequence[Candle], call: bool) -> dict[str, float]:
     """Mesures enregistrées avec l'ordre (jamais un filtre, pour l'instant)."""
-    sortie = {"faiblesse_adverse": float(faiblesse_adverse(bougies, call))}
+    sortie = {"faiblesse_adverse": float(faiblesse_adverse(bougies, call)),
+              "essoufflement_adverse": float(essoufflement_adverse(bougies, call))}
     st = stochastique_lente(bougies[-25:])
     if st is not None:
         sortie["stochastique_k"] = round(st.k, 1)

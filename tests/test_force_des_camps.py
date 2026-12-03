@@ -25,3 +25,12 @@ def test_les_mesures_partent_avec_l_ordre_sans_rien_exiger():
     m = force_a_l_arrivee(bougies, call=False)
     assert set(m) >= {"faiblesse_adverse", "stochastique_k", "stochastique_extreme"}
     assert m["stochastique_extreme"] == 1.0, "hausse continue : surachat"
+
+
+def test_l_essoufflement_adverse_trois_corps_rouges_qui_retrecissent():
+    rouges = [_b(1.1010, 1.1011, 1.1000, 1.1002, 0), _b(1.1004, 1.1005, 1.0998, 1.0999, 1),
+              _b(1.1000, 1.1001, 1.0996, 1.0998, 2)]
+    from maxprofit.strategies.force_des_camps import essoufflement_adverse
+    base = [_b(1.10, 1.1002, 1.0998, 1.1001, k) for k in range(3, 6)]
+    assert essoufflement_adverse(base + rouges, call=True)
+    assert not essoufflement_adverse(base + rouges[::-1], call=True)

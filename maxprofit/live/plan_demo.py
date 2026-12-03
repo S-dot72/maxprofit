@@ -158,7 +158,7 @@ NIVEAUX_EVIDENTS_EVITES = True
 #: jugement des niveaux évidents auraient demandé trois à six mois. Avenant du
 #: 02/12 dans docs/preinscription_niveaux_evidents.md.
 FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident",
-                             "prix_pas_etire"})
+                             "prix_pas_etire", "essoufflement_adverse"})
 
 #: Prix ÉTIRÉ CONTRE le trade : position dans la bande de Bollinger (sens du
 #: trade) au plus -0,586 — achat près de la bande basse, vente près de la
@@ -1415,6 +1415,10 @@ class CoursePlanDemo:
                 bougies, signal.direction is Direction.CALL))
         except Exception:                        # noqa: BLE001
             log.debug("Force des camps non mesurée", exc_info=True)
+        # Piège mesuré le 02/12 (44,2 % au rejeu récent) : marqué, joué.
+        if ctx.get("essoufflement_adverse") == 1.0                 and "essoufflement_adverse" in FILTRES_MARQUES:
+            ctx["marque_essoufflement_adverse"] = 1.0
+            self.etat.noter("essoufflement_adverse_marque")
         if self.criteres_exiges:
             refuse = criteres_refuses(self.criteres_exiges, ctx)
             if refuse:
@@ -3295,7 +3299,9 @@ def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
               "signaux sont joués et étiquetés)"]
     for cle, nom in (("marque_niveau_evident", "Niveau évident"),
                      ("marque_heure_evitee", "02 h UTC"),
-                     ("marque_prix_pas_etire", "Prix pas étiré")):
+                     ("marque_prix_pas_etire", "Prix pas étiré"),
+                     ("marque_essoufflement_adverse",
+                      "Essoufflement adverse (piège)")):
         marques = [e for e in periode
                    if (e.brut or {}).get("contexte", {}).get(cle)]
         autres = [e for e in periode
