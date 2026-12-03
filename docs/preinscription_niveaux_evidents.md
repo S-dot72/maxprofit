@@ -79,3 +79,17 @@ Le jugement remplace celui de la section précédente :
   peu d'ordres marqués pour conclure.
 
 La règle de l'heure en cours, la leçon et les autres filtres ne changent pas.
+
+## Avenant du 02/12 (soir) : troisième filtre marqué, la combinaison
+
+Demandé le 02/12 : « essayons de perdre moins ». Rejeu ZoneH1 avec la fonction
+de production, filtres empilés : ZoneH1 seule 50,5 % après le 03/11 ; + pas de
+02 h 51,1 % ; + pas de niveau évident 54,3 % (790) ; + prix étiré contre le
+trade (`position_bande` ≤ −0,586) **56,7 % (439)**, 55,4 % avant le 03/11.
+Choisis en regardant ces données : optimiste par construction. La faiblesse
+adverse + stochastique, en 4e, faisait tomber à 47,9 % (mesurée, non exigée).
+
+Le prix étiré devient un troisième filtre MARQUÉ (`marque_prix_pas_etire`),
+jugé comme les deux autres. La combinaison complète = les ordres sans aucune
+des trois marques ; elle sera comparée au reste au même regard (100 ordres
+marqués ou 31/12), barre 55 %.

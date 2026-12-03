@@ -157,7 +157,15 @@ NIVEAUX_EVIDENTS_EVITES = True
 #: Bloquer ne laissait qu'un ou deux ordres par jour, et les 200 ordres du
 #: jugement des niveaux évidents auraient demandé trois à six mois. Avenant du
 #: 02/12 dans docs/preinscription_niveaux_evidents.md.
-FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident"})
+FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident",
+                             "prix_pas_etire"})
+
+#: Prix ÉTIRÉ CONTRE le trade : position dans la bande de Bollinger (sens du
+#: trade) au plus -0,586 — achat près de la bande basse, vente près de la
+#: haute. Rejeu du 02/12, empilé sur 02 h et les niveaux évidents : 55,4 %
+#: avant le 03/11, 56,7 % après (439 trades). Marqué comme les deux autres
+#: (`marque_prix_pas_etire`) ; une mesure absente ne marque rien.
+PRIX_ETIRE_MAX = -0.586
 #: Demandé le 02/12 : « Je veux des filtres qui augmentent nos pourcentages de
 #: gain qui éliminent des ordres ». Les deux candidats les plus réguliers de
 #: /experiences du 01/12, dont le pire tiers perdait sur les deux périodes du
@@ -1337,6 +1345,14 @@ class CoursePlanDemo:
                     log.info("%s %s écarté : %s.", paire,
                              signal.direction.name, motif)
                     return None
+        bande = ctx.get("position_bande")
+        if PRIX_ETIRE_MAX is not None and bande is not None                 and bande > PRIX_ETIRE_MAX:
+            if "prix_pas_etire" in FILTRES_MARQUES:
+                ctx["marque_prix_pas_etire"] = 1.0
+                self.etat.noter("prix_pas_etire_marque")
+            else:
+                self.etat.noter("prix_pas_etire")
+                return None
         if self._ecarte_par_une_lecon(paire, signal, ctx):
             self.etat.noter("lecon")
             return None
@@ -3278,7 +3294,8 @@ def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
     sortie = ["\n<b>Filtres en marquage</b> (depuis le 02/12 : leurs "
               "signaux sont joués et étiquetés)"]
     for cle, nom in (("marque_niveau_evident", "Niveau évident"),
-                     ("marque_heure_evitee", "02 h UTC")):
+                     ("marque_heure_evitee", "02 h UTC"),
+                     ("marque_prix_pas_etire", "Prix pas étiré")):
         marques = [e for e in periode
                    if (e.brut or {}).get("contexte", {}).get(cle)]
         autres = [e for e in periode

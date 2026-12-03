@@ -218,3 +218,17 @@ def test_le_bilan_des_ordres_marques_attend_son_regard():
     # Sans ordre de la période de marquage : aucune section.
     assert "Filtres en marquage" not in texte_du_bilan(
         [_ordre(i, True) for i in range(5)], avant)
+
+
+def test_le_prix_pas_etire_est_marque_et_joue(course, monkeypatch):
+    """02/12 : position dans la bande (sens du trade) au-dessus de -0,586 :
+    le signal est joué, étiqueté `marque_prix_pas_etire`."""
+    ctx = {"position_bande": -0.3}
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: dict(ctx))
+    joue = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert joue is not None and joue[1].get("marque_prix_pas_etire") == 1.0
+    assert course.etat.activite_depuis(48)["prix_pas_etire_marque"] == 1
+    ctx["position_bande"] = -0.7
+    joue = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert joue is not None and "marque_prix_pas_etire" not in joue[1]
