@@ -158,7 +158,8 @@ NIVEAUX_EVIDENTS_EVITES = True
 #: jugement des niveaux évidents auraient demandé trois à six mois. Avenant du
 #: 02/12 dans docs/preinscription_niveaux_evidents.md.
 FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident",
-                             "prix_pas_etire", "essoufflement_adverse"})
+                             "prix_pas_etire", "essoufflement_adverse",
+                             "serie_etiree", "marche_hache", "atr_eleve"})
 
 #: Prix ÉTIRÉ CONTRE le trade : position dans la bande de Bollinger (sens du
 #: trade) au plus -0,586 — achat près de la bande basse, vente près de la
@@ -166,6 +167,66 @@ FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident",
 #: avant le 03/11, 56,7 % après (439 trades). Marqué comme les deux autres
 #: (`marque_prix_pas_etire`) ; une mesure absente ne marque rien.
 PRIX_ETIRE_MAX = -0.586
+
+#: Trois pistes de /experiences du 01/12, MARQUÉES depuis le 03/12. Leur pire
+#: tiers a été désigné sur les anciens jours du rejeu ; sur les jours récents,
+#: jamais vus à ce moment-là, les entrées sans lui gagnaient nettement plus :
+#: - série étirée (F2) : la série dans le sens du trade a parcouru 1,40
+#:   amplitude ou plus (`amplitude_serie`) — +14,3 points, p = 0,005, retenue
+#:   par Benjamini-Hochberg ;
+#: - marché haché : 5 changements de couleur ou plus sur les 10 dernières
+#:   bougies (`alternances_10`) — +9,6 points, p = 0,036 ;
+#: - ATR élevé : ATR(14) d'au moins 0,07 % du prix (`atr_pct`) — +8,5
+#:   points, p = 0,075.
+#: Sur les anciens jours, l'écart allait déjà dans le même sens (+2,3 à +3,7
+#: points). Joués, étiquetés, jugés par /bilan au même regard que les autres
+#: (avenant du 03/12 dans docs/preinscription_filtres.md).
+SERIE_ETIREE_MIN = 1.40
+ALTERNANCES_MIN = 5
+ATR_PCT_MIN = 0.07
+
+#: Les filtres en marquage, dans l'ordre de /bilan.
+MARQUES: tuple[tuple[str, str], ...] = (
+    ("niveau_evident", "Niveau évident"),
+    ("heure_evitee", "02 h UTC"),
+    ("prix_pas_etire", "Prix pas étiré"),
+    ("essoufflement_adverse", "Essoufflement adverse (piège)"),
+    ("serie_etiree", "Série étirée (F2)"),
+    ("marche_hache", "Marché haché"),
+    ("atr_eleve", "ATR élevé"),
+)
+
+#: La combinaison pré-inscrite le 02/12 (avenant du soir,
+#: docs/preinscription_niveaux_evidents.md) : les ordres sans aucune de ces
+#: trois marques, comparés au reste au même regard, barre 55 %.
+COMBINAISON_MARQUES = ("heure_evitee", "niveau_evident", "prix_pas_etire")
+BARRE_COMBINAISON = 0.55
+
+
+def marque(nom: str, ctx) -> bool | None:
+    """La marque d'un filtre dans le contexte d'un ordre : vrai, faux, ou
+    None si sa mesure manque (l'ordre sort alors de sa comparaison).
+
+    La marque posée à la décision fait foi. Sinon, la mesure enregistrée
+    avec l'ordre, lue avec la même règle qu'à la décision : un filtre ajouté
+    après le début du marquage se juge ainsi sur tous les ordres qui ont sa
+    mesure, sans compter comme « non marqués » ceux qui l'ont précédé."""
+    if ctx.get("marque_" + nom):
+        return True
+    if nom in ("niveau_evident", "heure_evitee"):
+        return False              # posées à la décision dès le 02/12
+    mesures = {"prix_pas_etire": ("position_bande",
+                                  lambda x: x > PRIX_ETIRE_MAX),
+               "essoufflement_adverse": ("essoufflement_adverse",
+                                         lambda x: x == 1.0),
+               "serie_etiree": ("amplitude_serie",
+                                lambda x: x >= SERIE_ETIREE_MIN),
+               "marche_hache": ("alternances_10",
+                                lambda x: x >= ALTERNANCES_MIN),
+               "atr_eleve": ("atr_pct", lambda x: x >= ATR_PCT_MIN)}
+    cle, regle = mesures[nom]
+    valeur = ctx.get(cle)
+    return None if valeur is None else bool(regle(valeur))
 #: Demandé le 02/12 : « Je veux des filtres qui augmentent nos pourcentages de
 #: gain qui éliminent des ordres ». Les deux candidats les plus réguliers de
 #: /experiences du 01/12, dont le pire tiers perdait sur les deux périodes du
@@ -1419,6 +1480,22 @@ class CoursePlanDemo:
         if ctx.get("essoufflement_adverse") == 1.0                 and "essoufflement_adverse" in FILTRES_MARQUES:
             ctx["marque_essoufflement_adverse"] = 1.0
             self.etat.noter("essoufflement_adverse_marque")
+        # L'ATR en % du prix, celui du rejeu (EXP-002) : MESURÉ, jamais exigé.
+        try:
+            from maxprofit.apprentissage.indicateurs import \
+                indicateurs_a_l_entree
+            atr = indicateurs_a_l_entree(
+                bougies, len(bougies) - 1,
+                signal.direction is Direction.CALL).get("atr_pct")
+            if atr is not None:
+                ctx["atr_pct"] = atr
+        except Exception:                        # noqa: BLE001
+            log.debug("ATR non mesuré", exc_info=True)
+        # Les trois pistes de /experiences (03/12) : marquées, jouées.
+        for nom in ("serie_etiree", "marche_hache", "atr_eleve"):
+            if nom in FILTRES_MARQUES and marque(nom, ctx):
+                ctx["marque_" + nom] = 1.0
+                self.etat.noter(nom + "_marque")
         if self.criteres_exiges:
             refuse = criteres_refuses(self.criteres_exiges, ctx)
             if refuse:
@@ -3088,7 +3165,12 @@ def _texte_des_marques(a: dict[str, int]) -> str:
     évitée » : les signaux que les filtres en marquage auraient écartés."""
     morceaux = [f"{a[cle]} {libelle}" for cle, libelle in (
         ("niveau_evident_marque", "sur un niveau évident"),
-        ("heure_evitee_marque", "à une heure évitée")) if a.get(cle)]
+        ("heure_evitee_marque", "à une heure évitée"),
+        ("prix_pas_etire_marque", "à prix pas étiré"),
+        ("essoufflement_adverse_marque", "en essoufflement adverse"),
+        ("serie_etiree_marque", "après une série étirée"),
+        ("marche_hache_marque", "en marché haché"),
+        ("atr_eleve_marque", "à ATR élevé")) if a.get(cle)]
     return " ; marqués et joués : " + ", ".join(morceaux) if morceaux else ""
 
 
@@ -3284,33 +3366,34 @@ def _lignes_8e(ordres, ligne) -> list[str]:
     return sortie
 
 
+def _contexte_de(e) -> dict:
+    return (e.brut or {}).get("contexte", {}) or {}
+
+
 def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
-    """Les deux filtres en marquage depuis le 02/12 : les ordres qu'ils
-    auraient écartés, joués et étiquetés, contre les autres ordres de la
-    même période. Avant le regard (100 ordres marqués par un filtre, ou le
-    31/12), des comptes seulement ; au regard, les taux et le verdict."""
+    """Les filtres en marquage depuis le 02/12 : les ordres qu'ils auraient
+    écartés, joués et étiquetés, contre les autres ordres de la même période
+    QUI ONT LEUR MESURE. Avant le regard (100 ordres marqués par un filtre,
+    ou le 31/12), des comptes seulement ; au regard, les taux et le verdict.
+    Puis la combinaison pré-inscrite le 02/12."""
     from math import erfc, sqrt
 
-    periode = [e for e in ordres
-               if (e.brut or {}).get("contexte", {}).get("marquage")]
+    periode = [e for e in ordres if _contexte_de(e).get("marquage")]
     if not periode:
         return []
     sortie = ["\n<b>Filtres en marquage</b> (depuis le 02/12 : leurs "
               "signaux sont joués et étiquetés)"]
-    for cle, nom in (("marque_niveau_evident", "Niveau évident"),
-                     ("marque_heure_evitee", "02 h UTC"),
-                     ("marque_prix_pas_etire", "Prix pas étiré"),
-                     ("marque_essoufflement_adverse",
-                      "Essoufflement adverse (piège)")):
-        marques = [e for e in periode
-                   if (e.brut or {}).get("contexte", {}).get(cle)]
-        autres = [e for e in periode
-                  if not (e.brut or {}).get("contexte", {}).get(cle)]
+    for cle, nom in MARQUES:
+        lus = [(e, marque(cle, _contexte_de(e))) for e in periode]
+        marques = [e for e, m in lus if m]
+        autres = [e for e, m in lus if m is False]
+        if not marques and not autres:
+            continue              # pas encore mesuré sur un ordre
         if (len(marques) < REGARD_MARQUES_ORDRES
                 and maintenant_sec < REGARD_MARQUES_UTC):
             sortie.append(
                 f"{nom} : {len(marques)} ordre(s) marqué(s) sur "
-                f"{len(periode)} ; aucun taux avant le regard "
+                f"{len(marques) + len(autres)} ; aucun taux avant le regard "
                 f"({REGARD_MARQUES_ORDRES} ordres marqués ou le 31/12)")
             continue
         if len(marques) < 20 or len(autres) < 20:
@@ -3333,7 +3416,43 @@ def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
             if p_uni <= 0.05 else
             f"→ pas d'écart établi (p = {p_uni:.3f}) : le filtre n'est pas "
             "rétabli, ses signaux restent joués")
-    return sortie
+    return sortie + _lignes_combinaison(periode, ligne, maintenant_sec)
+
+
+def _lignes_combinaison(periode, ligne, maintenant_sec: int) -> list[str]:
+    """La combinaison pré-inscrite le 02/12 : les ordres sans aucune marque
+    de 02 h, de niveau évident ni de prix pas étiré, contre le reste. Même
+    regard (100 ordres marqués, ou le 31/12) ; la barre est 55 %."""
+    from math import erfc, sqrt
+
+    from maxprofit.apprentissage.lecons import SEUIL
+
+    lus = [(e, [marque(nom, _contexte_de(e)) for nom in COMBINAISON_MARQUES])
+           for e in periode]
+    propres = [e for e, m in lus if None not in m and not any(m)]
+    reste = [e for e, m in lus if None not in m and any(m)]
+    if not propres and not reste:
+        return []
+    nom = "Combinaison (ni 02 h, ni niveau évident, prix étiré)"
+    if (len(reste) < REGARD_MARQUES_ORDRES
+            and maintenant_sec < REGARD_MARQUES_UTC):
+        return [f"{nom} : {len(propres)} ordre(s) sans aucune marque sur "
+                f"{len(propres) + len(reste)} ; aucun taux avant le regard "
+                f"({REGARD_MARQUES_ORDRES} ordres marqués ou le 31/12)"]
+    if len(propres) < 20 or len(reste) < 20:
+        return [f"{nom} : {len(propres)} ordre(s) sans marque, {len(reste)} "
+                "marqué(s) : trop peu pour conclure"]
+    n = len(propres)
+    taux = sum(e.resultat == "win" for e in propres) / n
+    z = (taux - SEUIL) / sqrt(SEUIL * (1 - SEUIL) / n)
+    p_uni = 0.5 * erfc(z / sqrt(2))
+    return [ligne(f"{nom} ✓ sans marque", propres),
+            ligne(f"{nom}, le reste", reste),
+            (f"→ la combinaison atteint la barre de "
+             f"{100 * BARRE_COMBINAISON:.0f} % " if taux >= BARRE_COMBINAISON
+             else f"→ la combinaison reste sous la barre de "
+             f"{100 * BARRE_COMBINAISON:.0f} % ")
+            + f"(contre le seuil de rentabilité : p = {p_uni:.3f})"]
 
 
 def _lignes_series(ordres) -> list[str]:

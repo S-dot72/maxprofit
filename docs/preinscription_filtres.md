@@ -166,3 +166,45 @@ entrées ; ensemble, ils en retirent environ la moitié.
 L'épreuve ci-dessus n'en dépend pas : elle juge les entrées confirmées
 rejouées sur nos bougies, quoi que fasse la course. Au regard, un filtre non
 confirmé est retiré de la course. Un filtre confirmé y reste.
+
+## Avenant du 03/12 : trois pistes marquées dans la course
+
+Demandé le 03/12 : chercher ce qui peut battre le point mort, plutôt que
+constater le hasard. Les trois pistes de `/experiences` du 01/12 qui ne sont
+pas encore dans la course y sont MARQUÉES : leurs signaux sont joués et
+étiquetés, rien n'est écarté.
+
+| Marque | Condition | Jours récents : reste − pire tiers | p | Anciens jours |
+|---|---|---|---|---|
+| Série étirée (F2) | `amplitude_serie` ≥ 1,40 | +14,3 pts | 0,005 (retenue par Benjamini-Hochberg) | +2,3 pts |
+| Marché haché | `alternances_10` ≥ 5 | +9,6 pts | 0,036 | +2,7 pts |
+| ATR élevé | `atr_pct` ≥ 0,07 | +8,5 pts | 0,075 | +3,7 pts |
+
+Le pire tiers de chacune avait été désigné sur les anciens jours, puis
+regardé sur les jours récents, que personne n'avait vus. Sur les anciens
+jours, l'écart allait déjà dans le même sens.
+
+- **Le jugement** est celui des autres filtres marqués (avenant du 02/12 dans
+  `docs/preinscription_niveaux_evidents.md`) :
+  - regard à 100 ordres marqués par la piste, ou le 31/12 ;
+  - avant le regard, des comptes seulement ;
+  - test unilatéral : les ordres marqués gagnent-ils moins souvent que les
+    autres ?
+  - si p ≤ 0,05, le filtre bloquant est proposé, et ne s'applique que sur
+    l'accord de l'utilisateur ;
+  - moins de 20 ordres marqués ou non marqués : trop peu pour conclure.
+- **Les ordres jugés** sont ceux de la période de marquage (depuis le 02/12)
+  qui ont la mesure de la piste.
+  - `amplitude_serie` et `alternances_10` partent avec chaque ordre (le
+    contexte du signal) : les ordres depuis le 02/12 comptent.
+  - `atr_pct` (ATR(14) en % du prix, la fonction du rejeu) n'est mesuré
+    qu'à partir du 03/12.
+- **F2 garde son épreuve** sur les entrées rejouées (ci-dessus, 600 entrées).
+  La marque dans la course est un second jugement, sur les ordres réels ;
+  elle ne change rien à l'épreuve.
+- **Les limites** :
+  - les trois pistes sortent de 19 variables ;
+  - seule F2 a passé Benjamini-Hochberg, et les deux autres sont plus
+    faibles ;
+  - au 31/12, chaque piste aura peut-être 30 à 70 ordres marqués : seul un
+    écart d'une quinzaine de points se verra.

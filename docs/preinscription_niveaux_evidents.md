@@ -93,3 +93,33 @@ Le prix étiré devient un troisième filtre MARQUÉ (`marque_prix_pas_etire`),
 jugé comme les deux autres. La combinaison complète = les ordres sans aucune
 des trois marques ; elle sera comparée au reste au même regard (100 ordres
 marqués ou 31/12), barre 55 %.
+
+## Avenant du 03/12 : chaque filtre sur les ordres qui ont sa mesure, et la combinaison calculée
+
+**Un défaut corrigé.** `/bilan` comparait les ordres marqués par un filtre à
+TOUS les autres ordres de la période de marquage, y compris ceux passés avant
+que ce filtre existe. Ces ordres-là comptaient comme « non marqués » alors
+qu'ils auraient pu l'être, ce qui tirait le verdict vers « pas d'écart ».
+Étaient concernés le prix pas étiré (depuis le 02/12 au soir) et
+l'essoufflement adverse (03/12).
+
+Désormais :
+- la marque se lit dans la mesure enregistrée avec l'ordre, avec la même
+  règle qu'à la décision : `position_bande` > −0,586 pour le prix pas étiré,
+  `essoufflement_adverse` = 1 pour l'essoufflement ;
+- un ordre sans la mesure sort de la comparaison de ce filtre ;
+- le niveau évident et 02 h UTC, marqués dès le début, ne changent pas.
+
+**La combinaison, maintenant calculée.** La combinaison pré-inscrite plus
+haut (les ordres sans aucune des trois marques 02 h, niveau évident et prix
+pas étiré, contre le reste, barre 55 %) n'était calculée nulle part.
+`/bilan` la donne désormais :
+- **même regard** : 100 ordres portant au moins une des trois marques, ou le
+  31/12 ;
+- **avant le regard**, des comptes seulement ;
+- **au regard**, les deux taux, puis le verdict : la combinaison atteint la
+  barre de 55 % ou reste dessous. S'y ajoute, pour information, la p de son
+  taux contre le seuil de rentabilité ;
+- **moins de 20 ordres** d'un côté : trop peu pour conclure.
+
+Seuls les ordres qui ont les trois mesures y entrent.
