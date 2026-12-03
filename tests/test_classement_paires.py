@@ -86,3 +86,83 @@ def test_le_demarrage_n_applique_plus_aucun_classement():
 
     from maxprofit.hosting import service
     assert "choisir_les_paires" not in inspect.getsource(service._servir)
+
+
+def _changements(tmp_path, releves, nom="c.db"):
+    conn = open_read_write(tmp_path / nom)
+    for ts, pair, pct, ouvert in releves:
+        conn.execute("INSERT INTO payouts VALUES (?, ?, ?, ?)",
+                     (ts, pair, pct, ouvert))
+    conn.commit()
+    return conn
+
+
+def test_la_part_du_temps_suit_les_points_de_changement(tmp_path):
+    """Les relevés ne s'écrivent qu'au changement : chaque état vaut jusqu'au
+    suivant, celui d'avant la fenêtre vaut au début, et la fenêtre finit au
+    dernier relevé de la table."""
+    from maxprofit.collect.classement import parts_du_temps
+    d = 1_790_000_000
+    conn = _changements(tmp_path, [
+        (d - 100, "CHFNOK_otc", 92, 1),          # en vigueur au début
+        (d + 3600, "CHFNOK_otc", 70, 1),
+        (d + 7200, "CHFNOK_otc", 92, 1),
+        (d - 50, "AEDCNY_otc", 92, 1),
+        (d + 1800, "AEDCNY_otc", 92, 0),         # fermée : pas au maximum
+        (d + 9000, "AEDCNY_otc", 84, 1),         # flux 84 = 92 % affiché
+        (d + 5400, "USDBRL_otc", 92, 1),         # connue depuis d + 1 h 30
+        (d - 3 * 86400, "USDPKR_otc", 92, 1),    # trop vieux : inconnu
+        (d - 10, "ZARUSD_otc", 70, 1),           # connue, jamais au maximum
+        (d + 10800, "EURUSD_otc", 70, 1),        # le dernier relevé
+    ])
+    parts = parts_du_temps(conn, ["AEDCNY_otc", "CHFNOK_otc", "USDPKR_otc",
+                                  "USDBRL_otc", "IRRUSD_otc", "ZARUSD_otc"],
+                           d)
+    # Les paires sans relevé viennent après celles à 0 %, qui sont connues.
+    assert [p for p, *_ in parts] == ["USDBRL_otc", "CHFNOK_otc",
+                                      "AEDCNY_otc", "ZARUSD_otc",
+                                      "IRRUSD_otc", "USDPKR_otc"]
+    assert parts[3][1:] == (0.0, 1.0, 3.0)
+    par = {p: x for p, *x in parts}
+    assert par["CHFNOK_otc"] == [2 / 3, 1.0, 3.0]
+    assert par["AEDCNY_otc"] == [1 / 3, 1 / 3, 3.0]
+    assert par["USDBRL_otc"] == [1.0, 1.0, 1.5]
+    assert par["USDPKR_otc"] == [None, None, 0.0]
+    assert par["IRRUSD_otc"] == [None, None, 0.0]
+    assert parts_du_temps(conn, [], d) == []
+    # Une fin donnée l'emporte sur le dernier relevé.
+    assert dict((p, a) for p, a, *_ in parts_du_temps(
+        conn, ["CHFNOK_otc"], d, d + 7200)) == {"CHFNOK_otc": 0.5}
+    conn.close()
+
+
+def test_classement_des_epinglees_et_d_une_liste(tmp_path):
+    from maxprofit.collect.collector import Config
+    from maxprofit.hosting.service import proposer_les_paires
+    t0 = int(time.time()) - 5 * 3600
+    releves = [(t0, "EURUSD_otc", 92, 1), (t0 + 3600, "EURUSD_otc", 70, 1),
+               (t0, "CHFNOK_otc", 92, 1),
+               (t0, "AEDCNY_otc", 70, 1), (t0 + 7200, "AEDCNY_otc", 92, 1),
+               (t0 + 4 * 3600, "GBPUSD_otc", 70, 1)]
+    cfg = Config(db=tmp_path / "c.db", min_payout=80, max_paires=4,
+                 paires_fixes=("EURUSD_otc", "CHFNOK_otc", "AEDCNY_otc"))
+
+    def ouvrir():
+        return _changements(tmp_path, [], nom="c.db")
+
+    _changements(tmp_path, releves).close()
+    texte = proposer_les_paires(cfg, "épinglées", ouvrir=ouvrir)
+    lignes = texte.splitlines()
+    assert lignes[0].startswith("⏱ <b>Part du temps au payout maximum</b>")
+    assert lignes[1] == " 1. CHFNOK ⚠ : 100 % (ouverte 100 %) (seulement 4 h connues)"
+    assert lignes[2] == " 2. AEDCNY ⚠ : 50 % (ouverte 100 %) (seulement 4 h connues)"
+    assert lignes[3] == " 3. EURUSD : 25 % (ouverte 100 %) (seulement 4 h connues)"
+    assert "hors des huit grandes devises" in texte
+    # Une liste tapée à la main, en minuscules et sans « _otc ».
+    texte = proposer_les_paires(cfg, "aedcny, IRRUSD", ouvrir=ouvrir)
+    assert " 1. AEDCNY ⚠ : 50 %" in texte
+    assert " 2. IRRUSD : aucun relevé de payout" in texte
+    # Un nombre, ou rien : le classement habituel (ici, trop peu de relevés).
+    for argument in ("", "20"):
+        assert "Aucun relevé de payout exploitable" in proposer_les_paires(
+            cfg, argument, ouvrir=ouvrir)

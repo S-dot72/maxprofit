@@ -290,7 +290,7 @@ COMMANDES = [
     ("lecons", "Ce que le bot a appris de l'historique"),
     ("simulation", "Martingale 3 / 2 pas / sans, simulées sur l'historique"),
     ("bilan", "Taux de réussite réel des ordres, par période et par paire"),
-    ("classement", "Les N meilleures paires à coller dans PAIRES_FIXES"),
+    ("classement", "Les N meilleures paires à coller dans PAIRES_FIXES ; « épinglées » ou une liste de paires : part du temps au payout maximum"),
     ("stockage", "Place occupée, croissance, répétitions des payouts"),
     ("echeances", "Taux de réussite à 5, 10 et 15 min comparés"),
     ("laboratoire", "Variantes de la stratégie jugées sur des jours jamais vus"),

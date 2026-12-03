@@ -243,10 +243,14 @@ def proposer_les_paires(cfg, argument: str = "", ouvrir=None) -> str:
     from maxprofit.store.db import open_read_only
     import time as _time
 
+    demande = _paires_demandees(cfg, argument)
+    if demande:
+        return _parts_du_temps_des_paires(cfg, demande, ouvrir)
     try:
         total = int(argument.strip() or 20)
     except ValueError:
-        return "Usage : /classement 20"
+        return ("Usage : /classement 20, /classement épinglées, ou "
+                "/classement suivi de paires (AEDCNY_otc, CHFNOK…)")
     try:
         conn = ouvrir() if ouvrir else open_read_only(cfg.db)
     except Exception as erreur:                  # noqa: BLE001
@@ -279,6 +283,69 @@ def proposer_les_paires(cfg, argument: str = "", ouvrir=None) -> str:
     lignes.append("\nÀ coller UNE fois dans PAIRES_FIXES, puis ne plus y "
                   "toucher — une liste stable garde des séries continues :")
     lignes.append("<code>" + ",".join(proposees) + "</code>")
+    return "\n".join(lignes)
+
+
+def _paires_demandees(cfg, argument: str) -> list[str]:
+    """`/classement épinglées` : les paires de `PAIRES_FIXES` ; `/classement`
+    suivi de noms : ces paires (« _otc » ajouté s'il manque). Un nombre, ou
+    rien : la liste vide, et le classement habituel."""
+    texte = argument.strip()
+    if not texte or texte.isdigit():
+        return []
+    if texte.lower().replace("é", "e") in ("epinglees", "epinglee"):
+        return list(cfg.paires_fixes or PAIRES_PAR_DEFAUT)
+    noms = [n.strip().upper() for n in texte.replace(",", " ").split()]
+    return list(dict.fromkeys(
+        n if n.endswith("_OTC") else n + "_OTC" for n in noms if n))
+
+
+def _parts_du_temps_des_paires(cfg, paires, ouvrir=None) -> str:
+    """La part du TEMPS au payout maximum de chaque paire demandée, sur 7
+    jours, sans le filtre des huit devises : c'est une mesure, pas une
+    proposition."""
+    import html as _html
+    import time as _time
+
+    from maxprofit.collect.classement import (
+        JOURS_DE_CLASSEMENT, est_une_paire_flottante, parts_du_temps)
+    from maxprofit.store.db import open_read_only
+
+    paires = [p[:-4] + "_otc" if p.endswith("_OTC") else p for p in paires]
+    try:
+        conn = ouvrir() if ouvrir else open_read_only(cfg.db)
+    except Exception as erreur:                  # noqa: BLE001
+        return f"Base illisible : {_html.escape(str(erreur))}"
+    try:
+        parts = parts_du_temps(
+            conn, paires, int(_time.time() - JOURS_DE_CLASSEMENT * 86400))
+    finally:
+        try:
+            conn.close()
+        except Exception:                        # noqa: BLE001
+            pass
+    lignes = [f"⏱ <b>Part du temps au payout maximum</b> (92 % affiché) sur "
+              f"{JOURS_DE_CLASSEMENT} jours — {len(paires)} paire(s), la "
+              f"mieux placée d'abord"]
+    exotiques = False
+    for rang, (p, au_max, ouverte, heures) in enumerate(parts, start=1):
+        nom = _html.escape(p.replace("_otc", ""))
+        if au_max is None:
+            lignes.append(f"{rang:>2}. {nom} : aucun relevé de payout")
+            continue
+        drapeau = "" if est_une_paire_flottante(p) else " ⚠"
+        exotiques = exotiques or bool(drapeau)
+        peu = f" (seulement {heures:.0f} h connues)" if heures < 24 else ""
+        lignes.append(f"{rang:>2}. {nom}{drapeau} : {100 * au_max:.0f} % "
+                      f"(ouverte {100 * ouverte:.0f} %){peu}")
+    if exotiques:
+        lignes.append(
+            "\n⚠ hors des huit grandes devises (EUR, USD, GBP, JPY, CHF, "
+            "CAD, AUD, NZD) : la stratégie n'y a jamais été mesurée, et une "
+            "devise arrimée bouge à peine (AEDCNY : 0 signal sur 416 "
+            "bougies).")
+    lignes.append("Le temps se compte de relevé en relevé : chaque payout "
+                  "vaut jusqu'au suivant.")
     return "\n".join(lignes)
 
 
