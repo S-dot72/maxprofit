@@ -460,3 +460,51 @@ def test_le_recalage_aligne_le_plan_sur_le_broker(course, monkeypatch):
     course.tour()
     assert course.etat.plan.capital_initial == pytest.approx(capital + ecart)
     assert not any("recalé" in a for a in alertes)
+
+
+def test_la_regle_de_l_heure_marque_au_lieu_d_ecarter(course, monkeypatch):
+    """05/12 au soir : « Passe le en marquage puis garde exclue les paires
+    perdantes ». Un signal contre l'heure en cours (au-delà de 3,3
+    amplitudes) est joué et marqué ; sans marquage, il est écarté."""
+    monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
+    ctx = {"heure_utc": 10.0, "mouvement_heure": -4.0}
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: dict(ctx))
+    course.seuil_contre_heure = 3.3
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert retenu is not None and retenu[1]["marque_contre_heure"] == 1.0
+    assert retenu[1]["marquage_heure"] == 1.0
+    assert course.etat.activite_depuis(48)["contre_heure_marque"] == 1
+    ctx["mouvement_heure"] = -3.0
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert retenu is not None and "marque_contre_heure" not in retenu[1]
+    assert "contre l'heure en cours" in plan_demo._texte_des_marques(
+        {"contre_heure_marque": 1})
+    monkeypatch.setattr(plan_demo, "FILTRES_MARQUES",
+                        plan_demo.FILTRES_MARQUES - {"contre_heure"})
+    ctx["mouvement_heure"] = -4.0
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
+    assert course.etat.activite_depuis(48)["contre_heure"] == 1
+
+
+def test_la_marque_de_l_heure_a_son_propre_repere():
+    """Les ordres du 05/12 passés avant ce changement portent
+    `marquage_etendu` mais pas `marquage_heure` : la règle de l'heure les
+    écartait encore, ils ne disent rien sur elle."""
+    m = plan_demo.marque
+    assert m("contre_heure", {"marquage_etendu": 1.0}) is None
+    assert m("contre_heure", {"marquage_heure": 1.0}) is False
+    assert m("contre_heure", {"marquage_heure": 1.0,
+                              "marque_contre_heure": 1.0}) is True
+    assert m("bougie_moyenne", {"marquage_heure": 1.0}) is None
+    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
+    ordres = ([_ordre(i, True, marquage=1.0, marquage_etendu=1.0)
+               for i in range(20)]
+              + [_ordre(100 + i, False, marquage=1.0, marquage_etendu=1.0,
+                        marquage_heure=1.0, marque_contre_heure=1.0)
+                 for i in range(4)]
+              + [_ordre(200 + i, True, marquage=1.0, marquage_etendu=1.0,
+                        marquage_heure=1.0) for i in range(6)])
+    texte = texte_du_bilan(ordres, REGARD_MARQUES_UTC - 86400)
+    assert "Contre l'heure en cours : 4 ordre(s) marqué(s) sur 10" in texte
+    assert "F3, vagues longues : 0 ordre(s) marqué(s) sur 30" in texte
