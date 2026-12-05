@@ -9,6 +9,8 @@ Régler et lancer la course depuis Telegram.
     /sessions 6              sessions par jour (plan)
     /demarrer                lance — ou relance — la course sur ce réglage
     /arreter                 arrête la course ; la collecte continue
+    /recaler                 aligne le solde du plan sur celui du broker,
+                             sans changer de campagne ni de jour du plan
 
 Chaque modification est enregistrée et la projection réaffichée ; rien ne
 change dans la course avant `/demarrer`. Une relance attend que la course
@@ -36,7 +38,8 @@ log = logging.getLogger(__name__)
 
 REGLAGES = ("mode", "compte", "capital", "risque", "sessions", "pas",
             "filtres")
-COMMANDES = ("configuration", "configurer", *REGLAGES, "demarrer", "arreter")
+COMMANDES = ("configuration", "configurer", *REGLAGES, "demarrer", "arreter",
+             "recaler")
 #: Commandes qui ne modifient rien : ouvertes à tout opérateur approuvé.
 LECTURE = ("configuration", "configurer")
 
@@ -104,6 +107,8 @@ class Pilote:
                 return self._demarrer(argument.strip().lower())
             if commande == "arreter":
                 return self._arreter()
+            if commande == "recaler":
+                return self._recaler()
         except BotError as erreur:
             return f"⛔ {erreur}"
         return f"Commande inconnue : /{commande}"
@@ -181,6 +186,48 @@ class Pilote:
         log.info("Configuration lancée : %s (campagne %s)", signature(cfg),
                  cfg.campagne)
         return f"✅ <b>Lancé.</b> {sup.relancer()}\n\n" + cfg.resume()
+
+    def _recaler(self) -> str:
+        """Le solde du plan rejoint celui du broker : l'écart (des ordres
+        passés hors de notre journal, par exemple ceux d'un autre bot sur le
+        même compte) s'ajoute au capital de départ.
+
+        ⚠ PAS DE NOUVELLE CAMPAGNE. Une relance remettrait le plan au jour 1
+        avec un objectif atteignable, et la journée s'arrêterait après six
+        sessions gagnées. Le capital corrigé est enregistré (un redémarrage
+        le retrouve) et appliqué par le thread de la course au passage
+        suivant, seul à toucher à son état. `capital_lance` suit, pour
+        qu'une relance reparte toujours du solde atteint."""
+        cfg = self.charger()
+        if cfg is None or not cfg.lancee:
+            return ("⛔ Aucune configuration lancée : le capital vient des "
+                    "variables d'environnement, rien à recaler ici.")
+        sup = self._superviseur()
+        course = getattr(sup, "_course", None) if sup is not None else None
+        if course is None or getattr(getattr(course, "journal", None),
+                                     "campagne", None) != cfg.campagne:
+            return ("⛔ La course n'est pas en route sur la campagne "
+                    "enregistrée : rien à recaler.")
+        etat = course.etat
+        if etat.solde_broker is None:
+            return ("⛔ Le solde du broker n'a pas encore été lu : réessayez "
+                    "dans une minute.")
+        if not course.au_repos():
+            return ("⏳ Une session ou un ordre est en cours : réessayez quand "
+                    "la course sera au repos.")
+        ecart = round(etat.solde_broker - etat.solde, 2)
+        if abs(ecart) < 0.01:
+            return (f"✅ Aucun écart : plan {etat.solde:.2f} $, broker "
+                    f"{etat.solde_broker:.2f} $.")
+        nouveau = round(etat.plan.capital_initial + ecart, 2)
+        self._sauver(replace(cfg, capital=nouveau, capital_lance=nouveau))
+        with course._verrou_demandes:
+            course.demande_recalage = ecart
+        return (f"🔁 <b>Recalage demandé</b> : {ecart:+.2f} $ sur le capital de "
+                f"départ ({etat.plan.capital_initial:.2f} → {nouveau:.2f} $), "
+                f"pour que le plan ({etat.solde:.2f} $) rejoigne le broker "
+                f"({etat.solde_broker:.2f} $). Appliqué au prochain passage "
+                f"de la course ; la confirmation suivra ici.")
 
     def _arreter(self) -> str:
         cfg = self.charger()

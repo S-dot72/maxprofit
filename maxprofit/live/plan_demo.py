@@ -159,7 +159,16 @@ NIVEAUX_EVIDENTS_EVITES = True
 #: 02/12 dans docs/preinscription_niveaux_evidents.md.
 FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident",
                              "prix_pas_etire", "essoufflement_adverse",
-                             "serie_etiree", "marche_hache", "atr_eleve"})
+                             "serie_etiree", "marche_hache", "atr_eleve",
+                             "bougie_moyenne", "vagues_longues", "lecon"})
+
+#: Depuis le 05/12 (« fais le nécessaire pour avoir des résultats concluants
+#: le plus vite possible ») : F1, F3 et la leçon MARQUENT au lieu d'écarter.
+#: Ils retiraient 14 des 20 signaux d'une demi-journée, et les regards des
+#: marques (100 ordres marqués) auraient demandé des mois. Leurs ordres
+#: portent `marquage_etendu` : ils ne se jugent que sur les ordres passés
+#: depuis, où leur marque pouvait exister.
+MARQUES_ETENDUES = frozenset({"bougie_moyenne", "vagues_longues", "lecon"})
 
 #: Prix ÉTIRÉ CONTRE le trade : position dans la bande de Bollinger (sens du
 #: trade) au plus -0,586 — achat près de la bande basse, vente près de la
@@ -194,6 +203,9 @@ MARQUES: tuple[tuple[str, str], ...] = (
     ("serie_etiree", "Série étirée (F2)"),
     ("marche_hache", "Marché haché"),
     ("atr_eleve", "ATR élevé"),
+    ("bougie_moyenne", "F1, bougie d'entrée moyenne"),
+    ("vagues_longues", "F3, vagues longues"),
+    ("lecon", "Leçon"),
 )
 
 #: La combinaison pré-inscrite le 02/12 (avenant du soir,
@@ -215,6 +227,10 @@ def marque(nom: str, ctx) -> bool | None:
         return True
     if nom in ("niveau_evident", "heure_evitee"):
         return False              # posées à la décision dès le 02/12
+    if nom in MARQUES_ETENDUES:
+        # Avant le 05/12, ces filtres écartaient : un ordre d'alors ne
+        # pouvait pas porter leur marque, il ne dit rien sur eux.
+        return False if ctx.get("marquage_etendu") else None
     mesures = {"prix_pas_etire": ("position_bande",
                                   lambda x: x > PRIX_ETIRE_MAX),
                "essoufflement_adverse": ("essoufflement_adverse",
@@ -240,6 +256,9 @@ def marque(nom: str, ctx) -> bool | None:
 #: c009b27d) : elle juge les entrées rejouées, quoi que fasse la course. S'ils
 #: n'y sont pas confirmés, ils sont retirés (avenant du 02/12 dans
 #: docs/preinscription_filtres.md). `None` les coupe.
+#:
+#: ⚠ DEPUIS LE 05/12, ILS MARQUENT au lieu d'écarter (`MARQUES_ETENDUES`) :
+#: leurs signaux sont joués et jugés par /bilan sur les ordres réels.
 BOUGIE_ENTREE_EXCLUE: tuple[float, float] | None = (1.02, 1.36)
 VAGUES_MAX_MINUTES: float | None = 31.0
 
@@ -966,6 +985,9 @@ class CoursePlanDemo:
         #: passage suivant : l'état de la course n'est touché que d'ici.
         #: `0` = reprendre la session suspendue telle qu'elle était.
         self.demande_reprise: int | None = None
+        #: L'écart à ajouter au capital de départ, demandé par /recaler et
+        #: appliqué par le thread de la course, seul à toucher à son état.
+        self.demande_recalage: float | None = None
         self._verrou_demandes = threading.Lock()
         #: Pourquoi aucun ordre ne part en ce moment, s'il y a une raison.
         self.attente_confirmation: str | None = None
@@ -1386,6 +1408,8 @@ class CoursePlanDemo:
             return None
         if FILTRES_MARQUES:
             ctx["marquage"] = 1.0
+        if FILTRES_MARQUES & MARQUES_ETENDUES:
+            ctx["marquage_etendu"] = 1.0
         if int(ctx.get("heure_utc", -1)) in HEURES_EVITEES_UTC:
             if "heure_evitee" in FILTRES_MARQUES:
                 ctx["marque_heure_evitee"] = 1.0
@@ -1415,8 +1439,12 @@ class CoursePlanDemo:
                 self.etat.noter("prix_pas_etire")
                 return None
         if self._ecarte_par_une_lecon(paire, signal, ctx):
-            self.etat.noter("lecon")
-            return None
+            if "lecon" in FILTRES_MARQUES:
+                ctx["marque_lecon"] = 1.0
+                self.etat.noter("lecon_marque")
+            else:
+                self.etat.noter("lecon")
+                return None
         if self.elan_30m_max is not None and \
                 ctx.get("elan_30m", 0.0) < -self.elan_30m_max:
             self.etat.noter("elan_contre")
@@ -1444,20 +1472,36 @@ class CoursePlanDemo:
             taille = ctx.get("taille_bougie")
             if taille is not None and \
                     BOUGIE_ENTREE_EXCLUE[0] <= taille < BOUGIE_ENTREE_EXCLUE[1]:
-                self.etat.noter("bougie_moyenne")
-                log.info("%s %s écarté (F1) : bougie d'entrée %.2f fois la "
-                         "médiane.", paire, signal.direction.name, taille)
-                return None
+                if "bougie_moyenne" in FILTRES_MARQUES:
+                    ctx["marque_bougie_moyenne"] = 1.0
+                    self.etat.noter("bougie_moyenne_marque")
+                    log.info("%s %s marqué (F1), joué quand même : bougie "
+                             "d'entrée %.2f fois la médiane.", paire,
+                             signal.direction.name, taille)
+                else:
+                    self.etat.noter("bougie_moyenne")
+                    log.info("%s %s écarté (F1) : bougie d'entrée %.2f fois "
+                             "la médiane.", paire, signal.direction.name,
+                             taille)
+                    return None
         if VAGUES_MAX_MINUTES is not None:
             from maxprofit.strategies.zones_zigzag import rythme_minutes
             rythme = rythme_minutes(bougies)
             if rythme is not None:
                 ctx["rythme_zigzag"] = round(rythme, 1)
                 if rythme >= VAGUES_MAX_MINUTES:
-                    self.etat.noter("vagues_longues")
-                    log.info("%s %s écarté (F3) : vagues du ZigZag de %.0f "
-                             "min.", paire, signal.direction.name, rythme)
-                    return None
+                    if "vagues_longues" in FILTRES_MARQUES:
+                        ctx["marque_vagues_longues"] = 1.0
+                        self.etat.noter("vagues_longues_marque")
+                        log.info("%s %s marqué (F3), joué quand même : "
+                                 "vagues du ZigZag de %.0f min.", paire,
+                                 signal.direction.name, rythme)
+                    else:
+                        self.etat.noter("vagues_longues")
+                        log.info("%s %s écarté (F3) : vagues du ZigZag de "
+                                 "%.0f min.", paire, signal.direction.name,
+                                 rythme)
+                        return None
         # Les critères de validation sont MESURÉS sur chaque signal, exigés
         # ou non : ils partent avec l'ordre dans son contexte, et /bilan
         # compare sur de vrais ordres ceux qui les remplissaient et les
@@ -1666,9 +1710,10 @@ class CoursePlanDemo:
             return False
         self.etat.signaux_ecartes_lecons += 1
         actif = self.mode_apprentissage == "actif"
+        geste = ("(observation)" if not actif else
+                 "MARQUÉ" if "lecon" in FILTRES_MARQUES else "ÉCARTÉ")
         log.info("%s %s %s par une leçon : %s", paire,
-                 signal.direction.name, "ÉCARTÉ" if actif else "(observation)",
-                 regle.tranche.libelle())
+                 signal.direction.name, geste, regle.tranche.libelle())
         return actif
 
     def _payout_au_maximum(self, paire: str) -> bool:
@@ -2217,9 +2262,12 @@ class CoursePlanDemo:
         self._signaler_un_silence()
         with self._verrou_demandes:
             demande, self.demande_reprise = self.demande_reprise, None
+            recalage, self.demande_recalage = self.demande_recalage, None
         if demande is not None:
             self._prevenir(self._reprendre(demande or None))
             self._sauvegarder()
+        if recalage is not None:
+            self._prevenir(self._recaler_le_capital(recalage))
         if self._un_ordre_reste_a_confirmer():
             return False
         if self.etat.session is None:
@@ -2455,6 +2503,27 @@ class CoursePlanDemo:
         if etat.terminee:
             self._cloturer_session()
         self._sauvegarder()
+
+    def _recaler_le_capital(self, ecart: float) -> str:
+        """Ajoute `ecart` au capital de départ : le solde du plan rejoint celui
+        du broker. La campagne, le jour du plan et le journal ne bougent pas.
+        Demandé par /recaler, qui a enregistré le même capital dans la
+        configuration : un redémarrage le retrouve."""
+        from dataclasses import replace
+        ancien = self.etat.plan.capital_initial
+        self.etat.plan = replace(self.etat.plan,
+                                 capital_initial=round(ancien + ecart, 2))
+        if self.etat.journee is not None:
+            self.etat.journee.plan = self.etat.plan
+        self.rafraichir_le_solde()
+        broker = self.etat.solde_broker
+        return (f"🔁 <b>Plan recalé sur le broker</b> : capital de départ "
+                f"{ancien:.2f} → {self.etat.plan.capital_initial:.2f} $ "
+                f"({ecart:+.2f} $). Solde du plan "
+                f"<b>{self.etat.solde:.2f} $</b>"
+                + (f", broker {broker:.2f} $." if broker is not None else ".")
+                + " La campagne, le jour du plan et les ordres ne changent "
+                  "pas.")
 
     def _reprendre(self, pas_joues: int | None) -> str:
         """Remet en route la session interrompue, au pas où elle en était.
@@ -3170,7 +3239,10 @@ def _texte_des_marques(a: dict[str, int]) -> str:
         ("essoufflement_adverse_marque", "en essoufflement adverse"),
         ("serie_etiree_marque", "après une série étirée"),
         ("marche_hache_marque", "en marché haché"),
-        ("atr_eleve_marque", "à ATR élevé")) if a.get(cle)]
+        ("atr_eleve_marque", "à ATR élevé"),
+        ("bougie_moyenne_marque", "à bougie d'entrée moyenne (F1)"),
+        ("vagues_longues_marque", "à vagues longues (F3)"),
+        ("lecon_marque", "contre une leçon")) if a.get(cle)]
     return " ; marqués et joués : " + ", ".join(morceaux) if morceaux else ""
 
 

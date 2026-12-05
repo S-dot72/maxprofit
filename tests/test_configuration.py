@@ -460,3 +460,59 @@ def test_pas_est_une_commande_de_pilotage():
     assert "pas" in REGLAGES
     assert "pas" in COMMANDES_DE_PILOTAGE
     assert "pas" in {nom for nom, _ in COMMANDES}, "visible dans le menu"
+
+
+def test_recaler_demande_l_ecart_sans_nouvelle_campagne(pilote):
+    import threading
+    from types import SimpleNamespace
+
+    assert "Aucune configuration lancée" in pilote("recaler")
+    pilote("demarrer")
+    cfg = pilote.charger()
+
+    class Course:
+        demande_recalage = None
+        repos = True
+
+        def __init__(self):
+            self._verrou_demandes = threading.Lock()
+            self.journal = SimpleNamespace(campagne=cfg.campagne)
+            self.etat = SimpleNamespace(
+                solde=53.35, solde_broker=50.60,
+                plan=SimpleNamespace(capital_initial=55.00))
+
+        def au_repos(self):
+            return self.repos
+
+    course = Course()
+    pilote.sup._course = course
+    reponse = pilote("recaler")
+    assert "Recalage demandé" in reponse and "-2.75 $" in reponse
+    assert course.demande_recalage == pytest.approx(-2.75)
+    relue = pilote.charger()
+    assert relue.capital == pytest.approx(52.25)
+    assert relue.capital_lance == pytest.approx(52.25), (
+        "une relance repartira toujours du solde atteint")
+    assert relue.campagne == cfg.campagne, "pas de nouvelle campagne"
+    assert pilote.sup.relances == 1, "aucune relance de la course"
+    # Les refus.
+    course.demande_recalage = None
+    course.repos = False
+    assert "au repos" in pilote("recaler") and course.demande_recalage is None
+    course.repos = True
+    course.etat.solde_broker = None
+    assert "solde du broker n'a pas encore été lu" in pilote("recaler")
+    course.etat.solde_broker = 53.354
+    assert "Aucun écart" in pilote("recaler")
+    course.etat.solde_broker = 50.60
+    course.journal.campagne = "une-autre"
+    assert "pas en route sur la campagne" in pilote("recaler")
+    assert course.demande_recalage is None
+
+
+def test_recaler_est_une_commande_de_pilotage_reservee():
+    from maxprofit.hosting.pilotage import COMMANDES as PILOTAGE, LECTURE
+    from maxprofit.hosting.telegram import COMMANDES, COMMANDES_DE_PILOTAGE
+    assert "recaler" in PILOTAGE and "recaler" not in LECTURE
+    assert "recaler" in COMMANDES_DE_PILOTAGE
+    assert "recaler" in {nom for nom, _ in COMMANDES}
