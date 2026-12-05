@@ -160,15 +160,24 @@ NIVEAUX_EVIDENTS_EVITES = True
 FILTRES_MARQUES = frozenset({"heure_evitee", "niveau_evident",
                              "prix_pas_etire", "essoufflement_adverse",
                              "serie_etiree", "marche_hache", "atr_eleve",
-                             "bougie_moyenne", "vagues_longues", "lecon"})
+                             "bougie_moyenne", "vagues_longues", "lecon",
+                             "contre_heure"})
 
 #: Depuis le 05/12 (« fais le nécessaire pour avoir des résultats concluants
 #: le plus vite possible ») : F1, F3 et la leçon MARQUENT au lieu d'écarter.
 #: Ils retiraient 14 des 20 signaux d'une demi-journée, et les regards des
 #: marques (100 ordres marqués) auraient demandé des mois. Leurs ordres
 #: portent `marquage_etendu` : ils ne se jugent que sur les ordres passés
-#: depuis, où leur marque pouvait exister.
-MARQUES_ETENDUES = frozenset({"bougie_moyenne", "vagues_longues", "lecon"})
+#: depuis, où leur marque pouvait exister (`REGIME_DES_MARQUES`).
+
+#: Les marques des filtres qui ÉCARTAIENT, et le repère posé sur les ordres
+#: passés depuis qu'ils marquent : un ordre sans ce repère ne pouvait pas
+#: porter leur marque, il ne dit rien sur eux. La règle de l'heure en cours
+#: marque depuis le 05/12 au soir (« Passe le en marquage puis garde exclue
+#: les paires perdantes ») : son repère est à part.
+REGIME_DES_MARQUES: dict[str, str] = {
+    "bougie_moyenne": "marquage_etendu", "vagues_longues": "marquage_etendu",
+    "lecon": "marquage_etendu", "contre_heure": "marquage_heure"}
 
 #: Prix ÉTIRÉ CONTRE le trade : position dans la bande de Bollinger (sens du
 #: trade) au plus -0,586 — achat près de la bande basse, vente près de la
@@ -206,6 +215,7 @@ MARQUES: tuple[tuple[str, str], ...] = (
     ("bougie_moyenne", "F1, bougie d'entrée moyenne"),
     ("vagues_longues", "F3, vagues longues"),
     ("lecon", "Leçon"),
+    ("contre_heure", "Contre l'heure en cours"),
 )
 
 #: La combinaison pré-inscrite le 02/12 (avenant du soir,
@@ -227,10 +237,10 @@ def marque(nom: str, ctx) -> bool | None:
         return True
     if nom in ("niveau_evident", "heure_evitee"):
         return False              # posées à la décision dès le 02/12
-    if nom in MARQUES_ETENDUES:
+    if nom in REGIME_DES_MARQUES:
         # Avant le 05/12, ces filtres écartaient : un ordre d'alors ne
         # pouvait pas porter leur marque, il ne dit rien sur eux.
-        return False if ctx.get("marquage_etendu") else None
+        return False if ctx.get(REGIME_DES_MARQUES[nom]) else None
     mesures = {"prix_pas_etire": ("position_bande",
                                   lambda x: x > PRIX_ETIRE_MAX),
                "essoufflement_adverse": ("essoufflement_adverse",
@@ -257,7 +267,7 @@ def marque(nom: str, ctx) -> bool | None:
 #: n'y sont pas confirmés, ils sont retirés (avenant du 02/12 dans
 #: docs/preinscription_filtres.md). `None` les coupe.
 #:
-#: ⚠ DEPUIS LE 05/12, ILS MARQUENT au lieu d'écarter (`MARQUES_ETENDUES`) :
+#: ⚠ DEPUIS LE 05/12, ILS MARQUENT au lieu d'écarter (`REGIME_DES_MARQUES`) :
 #: leurs signaux sont joués et jugés par /bilan sur les ordres réels.
 BOUGIE_ENTREE_EXCLUE: tuple[float, float] | None = (1.02, 1.36)
 VAGUES_MAX_MINUTES: float | None = 31.0
@@ -692,6 +702,9 @@ def dans_la_plage_de_calibration(tolerance_pct: float, bougies) -> bool:
 #: moins, un gain total à peu près égal, et environ 30 % de sessions perdues
 #: en trois pas en moins — le choix explicite de l'utilisateur. Le rejeu
 #: continue de juger ces signaux : /lecons dit si l'écart tient.
+#:
+#: ⚠ DEPUIS LE 05/12, ELLE MARQUE (« Passe le en marquage ») : ses signaux
+#: sont joués, étiquetés `marque_contre_heure`, et jugés par /bilan.
 SEUIL_CONTRE_HEURE = 3.3
 
 
@@ -1404,12 +1417,17 @@ class CoursePlanDemo:
         ctx = contexte_du_signal(
             bougies, signal.direction is Direction.CALL, signal.features)
         if self._contre_l_heure_en_cours(paire, signal, ctx):
-            self.etat.noter("contre_heure")
-            return None
+            if "contre_heure" in FILTRES_MARQUES:
+                ctx["marque_contre_heure"] = 1.0
+                self.etat.noter("contre_heure_marque")
+            else:
+                self.etat.noter("contre_heure")
+                return None
         if FILTRES_MARQUES:
             ctx["marquage"] = 1.0
-        if FILTRES_MARQUES & MARQUES_ETENDUES:
-            ctx["marquage_etendu"] = 1.0
+        for nom, repere in REGIME_DES_MARQUES.items():
+            if nom in FILTRES_MARQUES:
+                ctx[repere] = 1.0
         if int(ctx.get("heure_utc", -1)) in HEURES_EVITEES_UTC:
             if "heure_evitee" in FILTRES_MARQUES:
                 ctx["marque_heure_evitee"] = 1.0
@@ -1690,9 +1708,11 @@ class CoursePlanDemo:
         if seuil is None or mouvement is None or mouvement >= -seuil:
             return False
         self.etat.signaux_contre_heure += 1
-        log.info("%s %s écarté : l'heure en cours va contre le trade de %.1f "
+        log.info("%s %s %s : l'heure en cours va contre le trade de %.1f "
                  "amplitudes (au-delà de %.1f).", paire,
-                 signal.direction.name, -mouvement, seuil)
+                 signal.direction.name,
+                 "marqué, joué quand même" if "contre_heure" in
+                 FILTRES_MARQUES else "écarté", -mouvement, seuil)
         return True
 
     def _ecarte_par_une_lecon(self, paire: str, signal, ctx) -> bool:
@@ -2207,7 +2227,9 @@ class CoursePlanDemo:
     def _ligne_apprentissage(self) -> str:
         contre = ("" if self.seuil_contre_heure is None else
                   f"  contre l'heure en cours : "
-                  f"{self.etat.signaux_contre_heure} écarté(s)")
+                  f"{self.etat.signaux_contre_heure} "
+                  + ("repéré(s), marqués et joués depuis le 05/12"
+                     if "contre_heure" in FILTRES_MARQUES else "écarté(s)"))
         perdantes = ("" if not self.etat.paires_perdantes else
                      "  paires écartées (perdantes prouvées) : " + ", ".join(
                          p.replace("_otc", "")
@@ -3242,7 +3264,8 @@ def _texte_des_marques(a: dict[str, int]) -> str:
         ("atr_eleve_marque", "à ATR élevé"),
         ("bougie_moyenne_marque", "à bougie d'entrée moyenne (F1)"),
         ("vagues_longues_marque", "à vagues longues (F3)"),
-        ("lecon_marque", "contre une leçon")) if a.get(cle)]
+        ("lecon_marque", "contre une leçon"),
+        ("contre_heure_marque", "contre l'heure en cours")) if a.get(cle)]
     return " ; marqués et joués : " + ", ".join(morceaux) if morceaux else ""
 
 

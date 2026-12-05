@@ -252,3 +252,22 @@ auraient demandé des mois.
   3. Les regards viennent alors en semaines plutôt qu'en mois.
 - Tant qu'aucun filtre n'est prouvé, ces ordres gagnent au niveau du hasard.
   Le solde démo baisse donc plus vite, et il faudra peut-être le recharger.
+
+### Suite du 05/12 : la règle de l'heure en cours marque aussi
+
+Demandé le 05/12 au soir :
+
+> « Passe le en marquage puis garde exclue les paires perdantes »
+
+- **La règle de l'heure en cours** (contre le trade de plus de 3,3 amplitudes
+  depuis le début de l'heure) MARQUE désormais (`marque_contre_heure`) : ses
+  signaux sont joués. Elle est jugée par `/bilan` au même regard que les
+  autres marques.
+- **Ses ordres jugés** sont ceux passés depuis ce changement
+  (`marquage_heure`). Les ordres du 05/12 qui le précèdent portent
+  `marquage_etendu` mais pas ce repère : la règle les écartait encore, ils ne
+  disent rien sur elle.
+- **Les paires perdantes prouvées restent exclues**, sur la décision de
+  l'utilisateur : leur perte est déjà établie sur nos propres ordres.
+- **Dans `/etat`**, le compteur de la règle dit désormais « repéré(s) »,
+  puisque ses signaux ne sont plus écartés.

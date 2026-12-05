@@ -2544,7 +2544,9 @@ def test_on_n_entre_pas_CONTRE_une_heure_en_cours_qui_va_fortement_contre(
     assert c._contre_l_heure_en_cours("EURUSD_otc", signal, {}) is False
     assert c.etat.signaux_contre_heure == 1
     c.etat.bougies_evaluees = 10
-    assert "contre l'heure en cours : 1 écarté(s)" in c.resume()
+    # Depuis le 05/12, la règle marque : le compteur dit « repéré(s) ».
+    assert "contre l'heure en cours : 1 repéré(s), marqués et joués" \
+        in c.resume()
 
     from maxprofit.live.plan_demo import seuil_contre_heure
     monkeypatch.setenv("CONTRE_HEURE_MAX", "0")
