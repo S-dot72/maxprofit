@@ -208,3 +208,47 @@ jours, l'écart allait déjà dans le même sens.
     faibles ;
   - au 31/12, chaque piste aura peut-être 30 à 70 ordres marqués : seul un
     écart d'une quinzaine de points se verra.
+
+## Avenant du 05/12 : F1, F3 et la leçon marquent au lieu d'écarter
+
+Demandé le 05/12 :
+
+> « fais le nécessaire pour avoir des résultats concluants le plus vite
+> possible »
+
+**Le constat.** Sur une demi-journée, la stratégie a donné 20 signaux. La
+leçon en a écarté 6, F3 6, la règle de l'heure 3 et F1 2 : il est resté 3
+ordres. À ce rythme, les regards des filtres marqués (100 ordres marqués)
+auraient demandé des mois.
+
+**Le changement.**
+- F1, F3 et la leçon MARQUENT (`marque_bougie_moyenne`,
+  `marque_vagues_longues`, `marque_lecon`) : leurs signaux sont joués et
+  étiquetés.
+- Ils sont jugés par `/bilan` comme les autres filtres marqués :
+  - regard à 100 ordres marqués ou le 31/12 ;
+  - test unilatéral ;
+  - si p ≤ 0,05, le filtre bloquant est proposé, et ne s'applique que sur
+    l'accord de l'utilisateur.
+- **Leurs ordres jugés** sont ceux passés depuis le 05/12 (`marquage_etendu`).
+  Avant, ces filtres écartaient : un ordre d'alors ne pouvait pas porter leur
+  marque.
+- **Les autres marques et la combinaison** restent jugées sur tous les ordres
+  de la période de marquage, comme leurs avenants l'écrivent. Les ordres
+  nouveaux élargissent leurs comparaisons. La combinaison pré-inscrite le
+  02/12 au soir avait été mesurée sur un rejeu de ZoneH1 sans F1 ni F3 : la
+  population jouée s'en rapproche.
+- **L'épreuve de F1 à F4** sur les entrées rejouées (600 entrées) ne change
+  pas.
+
+**Ce qui ne change pas** :
+- la règle de l'heure en cours, règle ferme décidée par l'utilisateur le
+  30/09 sur chiffres ;
+- l'exclusion des paires perdantes prouvées ;
+- l'exigence du payout maximum.
+
+**Ce qu'on attend.**
+- D'après les comptes du 05/12, environ 17 ordres par demi-journée au lieu de
+  3. Les regards viennent alors en semaines plutôt qu'en mois.
+- Tant qu'aucun filtre n'est prouvé, ces ordres gagnent au niveau du hasard.
+  Le solde démo baisse donc plus vite, et il faudra peut-être le recharger.

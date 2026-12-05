@@ -127,45 +127,95 @@ def test_sur_un_niveau_evident_le_signal_est_marque_et_joue(course,
     assert course.etat.activite_depuis(48)["niveau_evident"] == 1
 
 
-def test_f1_ecarte_la_bougie_d_entree_moyenne(course, monkeypatch):
-    """02/12 : « des filtres qui augmentent nos pourcentages de gain qui
-    éliminent des ordres ». F1 écarte une bougie d'entrée de 1,02 à 1,36 fois
-    la médiane des 15 précédentes (bornes : 1,02 compris, 1,36 exclu)."""
+def test_f1_marque_la_bougie_d_entree_moyenne(course, monkeypatch):
+    """F1 (bougie d'entrée de 1,02 à 1,36 fois la médiane des 15
+    précédentes ; 1,02 compris, 1,36 exclu) : depuis le 05/12, il MARQUE et
+    le signal est joué ; sans marquage, il écarte comme avant."""
     monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
     ctx = {"heure_utc": 10.0}
     monkeypatch.setattr(plan_demo, "contexte_du_signal",
                         lambda *a, **k: dict(ctx))
-    for taille, ecarte in ((1.02, True), (1.3599, True), (1.0199, False),
+    for taille, marque in ((1.02, True), (1.3599, True), (1.0199, False),
                            (1.36, False), (None, False)):
         ctx.pop("taille_bougie", None)
         if taille is not None:
             ctx["taille_bougie"] = taille
         retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
-        assert (retenu is None) is ecarte, taille
-    assert course.etat.activite_depuis(48)["bougie_moyenne"] == 2
-    monkeypatch.setattr(plan_demo, "BOUGIE_ENTREE_EXCLUE", None)
+        assert retenu is not None, taille
+        assert ("marque_bougie_moyenne" in retenu[1]) is marque, taille
+        assert retenu[1]["marquage_etendu"] == 1.0
+    activite = course.etat.activite_depuis(48)
+    assert activite["bougie_moyenne_marque"] == 2
+    assert "bougie_moyenne" not in activite
+    monkeypatch.setattr(plan_demo, "FILTRES_MARQUES",
+                        plan_demo.FILTRES_MARQUES - {"bougie_moyenne"})
     ctx["taille_bougie"] = 1.2
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
+    assert course.etat.activite_depuis(48)["bougie_moyenne"] == 1
+    monkeypatch.setattr(plan_demo, "BOUGIE_ENTREE_EXCLUE", None)
     assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is not None
 
 
-def test_f3_ecarte_les_vagues_trop_longues(course, monkeypatch):
-    """F3 écarte les vagues du ZigZag de 31 minutes ou plus ; le rythme
-    part avec l'ordre dans son contexte."""
+def test_f3_marque_les_vagues_trop_longues(course, monkeypatch):
+    """F3 (vagues du ZigZag de 31 minutes ou plus) : marqué et joué depuis le
+    05/12 ; le rythme part avec l'ordre ; sans marquage, il écarte."""
     import maxprofit.strategies.zones_zigzag as zz
     monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
     monkeypatch.setattr(plan_demo, "contexte_du_signal",
                         lambda *a, **k: {"heure_utc": 10.0})
-    for rythme, ecarte in ((31.0, True), (45.0, True), (30.9, False),
+    for rythme, marque in ((31.0, True), (45.0, True), (30.9, False),
                            (None, False)):
         monkeypatch.setattr(zz, "rythme_minutes", lambda b, r=rythme: r)
         retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
-        assert (retenu is None) is ecarte, rythme
-        if retenu is not None and rythme is not None:
+        assert retenu is not None, rythme
+        assert ("marque_vagues_longues" in retenu[1]) is marque, rythme
+        if rythme is not None:
             assert retenu[1]["rythme_zigzag"] == rythme
-    assert course.etat.activite_depuis(48)["vagues_longues"] == 2
+    assert course.etat.activite_depuis(48)["vagues_longues_marque"] == 2
+    monkeypatch.setattr(plan_demo, "FILTRES_MARQUES",
+                        plan_demo.FILTRES_MARQUES - {"vagues_longues"})
+    monkeypatch.setattr(zz, "rythme_minutes", lambda b: 40.0)
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
+    assert course.etat.activite_depuis(48)["vagues_longues"] == 1
     monkeypatch.setattr(plan_demo, "VAGUES_MAX_MINUTES", None)
-    monkeypatch.setattr(zz, "rythme_minutes", lambda b: 60.0)
     assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is not None
+
+
+def test_la_lecon_marque_au_lieu_d_ecarter(course, monkeypatch):
+    """Une leçon active qui écarterait le signal le MARQUE depuis le 05/12 ;
+    sans marquage, elle écarte comme avant."""
+    monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: {"heure_utc": 10.0})
+    monkeypatch.setattr(course, "_ecarte_par_une_lecon",
+                        lambda paire, signal, ctx: True)
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert retenu is not None and retenu[1]["marque_lecon"] == 1.0
+    assert course.etat.activite_depuis(48)["lecon_marque"] == 1
+    monkeypatch.setattr(plan_demo, "FILTRES_MARQUES",
+                        plan_demo.FILTRES_MARQUES - {"lecon"})
+    assert course._evaluer_une_bougie("EURUSD_otc", _bougies()) is None
+    assert course.etat.activite_depuis(48)["lecon"] == 1
+
+
+def test_les_marques_etendues_ne_jugent_que_les_ordres_d_apres():
+    """Avant le 05/12, F1, F3 et la leçon écartaient : un ordre d'alors ne
+    dit rien sur eux."""
+    m = plan_demo.marque
+    for nom in ("bougie_moyenne", "vagues_longues", "lecon"):
+        assert m(nom, {"marquage": 1.0}) is None, nom
+        assert m(nom, {"marquage": 1.0, "marquage_etendu": 1.0}) is False
+        assert m(nom, {"marquage_etendu": 1.0, "marque_" + nom: 1.0}) is True
+    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
+    ordres = ([_ordre(i, True, marquage=1.0) for i in range(30)]
+              + [_ordre(100 + i, i % 2 == 0, marquage=1.0,
+                        marquage_etendu=1.0, marque_vagues_longues=1.0)
+                 for i in range(10)]
+              + [_ordre(200 + i, True, marquage=1.0, marquage_etendu=1.0)
+                 for i in range(5)])
+    texte = texte_du_bilan(ordres, REGARD_MARQUES_UTC - 86400)
+    assert "F3, vagues longues : 10 ordre(s) marqué(s) sur 15" in texte
+    assert "F1, bougie d'entrée moyenne : 0 ordre(s) marqué(s) sur 15" in texte
 
 
 def _ordre(i, gagne, **ctx):
@@ -378,3 +428,35 @@ def test_la_ligne_d_activite_montre_toutes_les_marques():
     assert texte == (" ; marqués et joués : 3 sur un niveau évident, 2 "
                      "après une série étirée, 1 à ATR élevé")
     assert plan_demo._texte_des_marques({}) == ""
+
+
+def test_le_recalage_aligne_le_plan_sur_le_broker(course, monkeypatch):
+    """/recaler : l'écart s'ajoute au capital de départ, appliqué par le
+    thread de la course au passage suivant ; la campagne, le jour et le
+    journal ne bougent pas."""
+    alertes = []
+    course._alerter = alertes.append
+    monkeypatch.setattr(course.courtier, "solde", lambda: 47.25, raising=False)
+    course.rafraichir_le_solde()
+    capital = course.etat.plan.capital_initial
+    jour = course.etat.jour
+    ecart = round(47.25 - course.etat.solde, 2)
+    assert ecart != 0
+    # Le passage s'arrête juste après les demandes : seule compte ici celle
+    # du recalage.
+    monkeypatch.setattr(course, "_un_ordre_reste_a_confirmer", lambda: True)
+    with course._verrou_demandes:
+        course.demande_recalage = ecart
+    course.tour()
+    assert course.demande_recalage is None, "demande consommée"
+    assert course.etat.plan.capital_initial == pytest.approx(capital + ecart)
+    assert course.etat.journee.plan is course.etat.plan
+    assert course.etat.solde == pytest.approx(47.25)
+    assert course.etat.jour == jour
+    assert any("Plan recalé sur le broker" in a and "47.25 $" in a
+               for a in alertes)
+    # Sans demande, un passage ne touche pas au capital.
+    alertes.clear()
+    course.tour()
+    assert course.etat.plan.capital_initial == pytest.approx(capital + ecart)
+    assert not any("recalé" in a for a in alertes)

@@ -290,6 +290,7 @@ COMMANDES = [
     ("lecons", "Ce que le bot a appris de l'historique"),
     ("simulation", "Martingale 3 / 2 pas / sans, simulées sur l'historique"),
     ("bilan", "Taux de réussite réel des ordres, par période et par paire"),
+    ("recaler", "Aligner le solde du plan sur celui du broker, même campagne (admin)"),
     ("classement", "Les N meilleures paires à coller dans PAIRES_FIXES ; « épinglées » ou une liste de paires : part du temps au payout maximum"),
     ("stockage", "Place occupée, croissance, répétitions des payouts"),
     ("echeances", "Taux de réussite à 5, 10 et 15 min comparés"),
@@ -396,7 +397,7 @@ INSTRUCTIONS_JETON = (
 #: Les commandes de réglage, servies par `hosting.pilotage`.
 COMMANDES_DE_PILOTAGE = ("configuration", "configurer", "mode", "compte",
                          "capital", "risque", "sessions", "pas", "filtres",
-                         "demarrer", "arreter")
+                         "demarrer", "arreter", "recaler")
 
 
 def _commande(texte: str) -> str:
