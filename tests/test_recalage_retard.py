@@ -36,15 +36,23 @@ def test_cours_bce_croise_par_l_euro_et_connu_a_t_moins_14_h():
 
 
 def test_eligibilite():
-    assert R.eligible(LUNDI, 12.0, False, 2.0)
-    assert R.eligible(LUNDI + JOUR, 10.0, False, -1.0)               # mardi
-    assert not R.eligible(LUNDI + 2 * JOUR, 12.0, False, 2.0)        # mercredi
-    assert not R.eligible(LUNDI, 9.9, False, 2.0)
-    assert not R.eligible(LUNDI, 14.0, False, 2.0)
-    assert not R.eligible(LUNDI, 12.0, True, 2.0)                    # fermée
-    assert not R.eligible(LUNDI, 12.0, False, 0.5)
-    assert not R.eligible(LUNDI, None, False, 2.0)                   # âge inconnu
+    assert R.eligible(LUNDI, 12.0, False, 2.0, 84)
+    assert R.eligible(LUNDI + JOUR, 10.0, False, -1.0, 92)           # mardi
+    assert not R.eligible(LUNDI + 2 * JOUR, 12.0, False, 2.0, 92)    # mercredi
+    assert not R.eligible(LUNDI, 9.9, False, 2.0, 92)
+    assert not R.eligible(LUNDI, 14.0, False, 2.0, 92)
+    assert not R.eligible(LUNDI, 12.0, True, 2.0, 92)                # fermée
+    assert not R.eligible(LUNDI, 12.0, False, 0.5, 92)
+    assert not R.eligible(LUNDI, None, False, 2.0, 92)               # âge inconnu
+    assert not R.eligible(LUNDI, 12.0, False, 2.0, 83)               # payout sous le plafond
+    assert not R.eligible(LUNDI, 12.0, False, 2.0, None)
     assert R.sens(2.0) == "PUT" and R.sens(-2.0) == "CALL"
+
+
+def test_payout_en_vigueur():
+    serie = {100: 70, 200: 88}
+    assert R.payout_a(serie, 99) is None
+    assert R.payout_a(serie, 150) == 70 and R.payout_a(serie, 200) == 88
 
 
 def test_age_inconnu_sans_historique_suffisant():
@@ -63,8 +71,12 @@ def test_paris_sens_issue_et_espacement_de_4_h():
     prix["EURUSD_otc"].update(
         {t: 1.10 for t in range(LUNDI + 2 * 3600, LUNDI + 10 * 3600, 60)})
     points["EURUSD_otc"].update({LUNDI + 2 * 3600: False, LUNDI + 5 * 3600: True})
-    L = R.paris(LUNDI, LUNDI + 10 * 3600, points, prix, FIXES)
+    payouts = {"EURUSD_otc": {debut - 20 * JOUR: 90}}
+    L = R.paris(LUNDI, LUNDI + 10 * 3600, points, prix, FIXES, payouts)
     assert [x["t"] for x in L] == [LUNDI]          # fermée à 02:00 puis plus en retard
     x = L[0]
     assert x["sens"] == "PUT" and x["fermeture"] and x["gagne"] is True
-    assert abs(x["ecart"] - 2.0) < 1e-6
+    assert abs(x["ecart"] - 2.0) < 1e-6 and x["payout"] == 90
+    # le même cas sous le plafond de payout : aucun pari
+    payouts["EURUSD_otc"] = {debut - 20 * JOUR: 70}
+    assert R.paris(LUNDI, LUNDI + 10 * 3600, points, prix, FIXES, payouts) == []
