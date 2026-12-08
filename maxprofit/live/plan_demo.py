@@ -278,9 +278,13 @@ VAGUES_MAX_MINUTES: float | None = 31.0
 #: course reprend au premier qui aurait gagné. `None` coupe la règle.
 #:
 #: - Une égalité ne compte ni comme perte ni comme gain.
-#: - La pause n'interrompt jamais une session : le pas suivant d'une
-#:   martingale part quoi qu'il arrive ; c'est entre deux sessions qu'elle
-#:   s'engage.
+#: - La pause vaut aussi AU MILIEU D'UNE SESSION : le pas suivant d'une
+#:   martingale attend la reprise, comme il attend déjà un pari indépendant.
+#:   La session n'est ni coupée ni soldée (une session ne reste jamais
+#:   incomplète : elle attend son pas suivant). Jusqu'au 08/12 la pause ne
+#:   s'engageait qu'entre deux sessions, et le 3e pas d'une échelle à trois
+#:   pas (/pas 3), ou le 2e pas d'une session ouverte juste après une session
+#:   interrompue sur une perte, jouait encore la 3e perte.
 #: - Après un redémarrage, deux pertes en tête du journal la remettent : on ne
 #:   sait plus si un gain à blanc l'avait levée, et dans le doute on ne joue
 #:   pas.
@@ -2370,9 +2374,9 @@ class CoursePlanDemo:
         return n
 
     def _en_pause_apres_pertes(self) -> bool:
-        """Vrai si la course ne doit plus passer d'ordre réel : assez de
-        pertes d'affilée, et aucune session en cours."""
-        if PERTES_AVANT_PAUSE is None or self.etat.session is not None:
+        """Vrai si la course ne doit plus passer d'ordre réel, pas suivant
+        d'une session en cours compris : assez de pertes d'affilée."""
+        if PERTES_AVANT_PAUSE is None:
             return False
         self._pause_active = self._pertes_daffilee() >= PERTES_AVANT_PAUSE
         self._pause_verifiee_ts = int(time.time())
@@ -2394,7 +2398,18 @@ class CoursePlanDemo:
         self._prevenir(
             f"⏸ <b>{PERTES_AVANT_PAUSE} pertes d'affilée</b> : plus d'ordre "
             f"réel pour l'instant. Les signaux suivants sont suivis à blanc ; "
-            f"la course reprend dès que l'un d'eux aurait gagné.")
+            f"la course reprend dès que l'un d'eux aurait gagné."
+            + self._pas_en_attente(
+                " La session en cours garde son pas {} pour après la "
+                "reprise."))
+
+    def _pas_en_attente(self, gabarit: str) -> str:
+        """`gabarit` rempli du numéro du pas qui attend la reprise, ou « »
+        sans session en cours."""
+        session = self.etat.session
+        if session is None:
+            return ""
+        return gabarit.format(session.pas_joues + 1)
 
     def _suivre_a_blanc(self, signal) -> None:
         """Le signal n'est pas joué : il est noté, et jugé à son échéance."""
@@ -2454,14 +2469,15 @@ class CoursePlanDemo:
     def _ligne_pause(self) -> str:
         if PERTES_AVANT_PAUSE is None:
             return ""
-        if self.etat.session is None and \
-                int(time.time()) - self._pause_verifiee_ts >= VERIFIER_PAUSE_SEC:
+        if int(time.time()) - self._pause_verifiee_ts >= VERIFIER_PAUSE_SEC:
             self._en_pause_apres_pertes()
         if not self._pause_active:
             return ""
         return (f"  ⏸ pause après {PERTES_AVANT_PAUSE} pertes d'affilée : "
                 f"{len(self._a_blanc)} signal(aux) suivi(s) à blanc, reprise "
-                f"au premier qui aurait gagné")
+                f"au premier qui aurait gagné"
+                + self._pas_en_attente(" ; la session en cours attend son "
+                                       "pas {}"))
 
     def _signaler_un_silence(self) -> None:
         """Prévient UNE fois quand aucun ordre n'est parti depuis

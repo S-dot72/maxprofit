@@ -161,14 +161,44 @@ def test_le_compte_des_pertes(fabriquer, monkeypatch):
     assert c._pertes_daffilee() == 1, "un gain à blanc remet à zéro"
 
 
-def test_jamais_au_milieu_d_une_session(fabriquer, monkeypatch):
-    c, _ = fabriquer([])
-    monkeypatch.setattr(c.journal, "derniers_resultats",
-                        lambda n=10: [(2, "loose"), (1, "loose")])
-    assert c._en_pause_apres_pertes() is True
-    c.etat.session = object()
-    assert c._en_pause_apres_pertes() is False, (
-        "le pas suivant d'une martingale part quoi qu'il arrive")
+def test_le_pas_suivant_d_une_session_attend_la_reprise(fabriquer,
+                                                         monkeypatch):
+    """Échelle à trois pas : pas 1 et pas 2 perdus, le pas 3 ne part plus.
+    La session n'est pas soldée : son pas 3 part au premier ordre réel
+    après un gain à blanc."""
+    from maxprofit.plan.session import EtatSession
+    monkeypatch.setenv("PAS_MAX", "3")
+    c, alertes = fabriquer(["loose", "loose", "win"])
+    assert c.pas_max == 3
+    c.tour()
+    c.tour()
+    session = c.etat.session
+    assert len(c.courtier.places) == 2
+    assert session is not None and session.pas_joues == 2
+    annonces = [a for a in alertes
+                if a.startswith("⏸ <b>2 pertes d'affilée</b>")]
+    assert len(annonces) == 1, "la pause s'annonce au milieu de la session"
+    assert annonces[0].endswith(
+        "La session en cours garde son pas 3 pour après la reprise.")
+    c.tour()
+    assert len(c.courtier.places) == 2, "pas de 3e ordre réel, donc pas " \
+        "de 3e perte"
+    assert len(c._a_blanc) == 1
+    assert c.etat.session is session and session.pas_joues == 2, (
+        "la session attend son pas, elle n'est ni coupée ni soldée")
+    c.etat.bougies_evaluees = 10
+    c._pause_active, c._pause_verifiee_ts = False, 0     # /etat la revérifie
+    assert "; la session en cours attend son pas 3" in c.resume()
+    _, _, _, echeance = c._a_blanc[0]
+    c.bougies_collectees = lambda p, n: [_bougie(p, echeance - 60, 1.1004)]
+    for _ in range(3):              # le pas 3 veut aussi un autre actif
+        c.tour()
+        if len(c.courtier.places) == 3:
+            break
+    assert any("Reprise" in a for a in alertes)
+    assert len(c.courtier.places) == 3, "le pas 3 part après la reprise"
+    assert session.pas_joues == 3 and session.etat is EtatSession.GAGNEE
+    assert c.etat.session is None
 
 
 def test_la_regle_se_coupe(fabriquer, monkeypatch):
