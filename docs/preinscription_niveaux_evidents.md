@@ -123,3 +123,18 @@ pas étiré, contre le reste, barre 55 %) n'était calculée nulle part.
 - **moins de 20 ordres** d'un côté : trop peu pour conclure.
 
 Seuls les ordres qui ont les trois mesures y entrent.
+
+### Avenant du 07/12 : regard de la combinaison repoussé au 24/12
+
+Demandé par l'utilisateur le 07/12, avant tout regard sur les taux :
+
+> « prolonge le 12/12 pour le 24/12 de même pour F1 »
+
+- **Le regard de la combinaison est le 24/12 00:00 UTC**, quel que soit le
+  nombre d'ordres marqués (`REGARD_FIXE_UTC`). Au rythme du 07/12 (environ
+  10 ordres marqués par jour), les 100 ordres marqués seraient venus vers le
+  12/12, avec une trentaine d'ordres sans marque seulement.
+- **Ce qui ne change pas** : la barre de 55 %, la règle des 20 ordres de
+  chaque côté, les ordres qui entrent dans la comparaison.
+- **Au 07/12**, 19 ordres sans marque et 60 marqués ; aucun taux n'avait été
+  regardé.

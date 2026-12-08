@@ -277,6 +277,29 @@ VAGUES_MAX_MINUTES: float | None = 31.0
 REGARD_MARQUES_ORDRES = 100
 REGARD_MARQUES_UTC = 1798675200
 
+#: Regards fixés à une DATE, sans le déclenchement à 100 ordres marqués.
+#: Décidé par l'utilisateur le 07/12, avant tout regard sur les taux :
+#: « prolonge le 12/12 pour le 24/12 de même pour F1 ». La combinaison (regard
+#: attendu vers le 12/12) et F1 (vers le 19/12) gagnent des ordres ; leurs taux
+#: restent cachés jusqu'au 24/12 00:00 UTC.
+REGARD_FIXE_UTC: dict[str, int] = {"combinaison": 1798070400,
+                                   "bougie_moyenne": 1798070400}
+
+
+def avant_le_regard(cle: str, n_marques: int, maintenant_sec: int) -> bool:
+    """Les taux de ce filtre sont-ils encore cachés ?"""
+    if cle in REGARD_FIXE_UTC:
+        return maintenant_sec < REGARD_FIXE_UTC[cle]
+    return (n_marques < REGARD_MARQUES_ORDRES
+            and maintenant_sec < REGARD_MARQUES_UTC)
+
+
+def libelle_du_regard(cle: str) -> str:
+    if cle in REGARD_FIXE_UTC:
+        return "le " + time.strftime("%d/%m",
+                                     time.gmtime(REGARD_FIXE_UTC[cle]))
+    return f"{REGARD_MARQUES_ORDRES} ordres marqués ou le 31/12"
+
 REFUS_AVANT_QUARANTAINE = 3
 
 #: Plafond de la quarantaine quand elle double. Vingt-quatre heures : au-delà
@@ -3484,12 +3507,11 @@ def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
         autres = [e for e, m in lus if m is False]
         if not marques and not autres:
             continue              # pas encore mesuré sur un ordre
-        if (len(marques) < REGARD_MARQUES_ORDRES
-                and maintenant_sec < REGARD_MARQUES_UTC):
+        if avant_le_regard(cle, len(marques), maintenant_sec):
             sortie.append(
                 f"{nom} : {len(marques)} ordre(s) marqué(s) sur "
                 f"{len(marques) + len(autres)} ; aucun taux avant le regard "
-                f"({REGARD_MARQUES_ORDRES} ordres marqués ou le 31/12)")
+                f"({libelle_du_regard(cle)})")
             continue
         if len(marques) < 20 or len(autres) < 20:
             sortie.append(f"{nom} : {len(marques)} ordre(s) marqué(s), "
@@ -3516,8 +3538,8 @@ def _lignes_marques(ordres, ligne, maintenant_sec: int) -> list[str]:
 
 def _lignes_combinaison(periode, ligne, maintenant_sec: int) -> list[str]:
     """La combinaison pré-inscrite le 02/12 : les ordres sans aucune marque
-    de 02 h, de niveau évident ni de prix pas étiré, contre le reste. Même
-    regard (100 ordres marqués, ou le 31/12) ; la barre est 55 %."""
+    de 02 h, de niveau évident ni de prix pas étiré, contre le reste. Regard
+    le 24/12 (`REGARD_FIXE_UTC`, avenant du 07/12) ; la barre est 55 %."""
     from math import erfc, sqrt
 
     from maxprofit.apprentissage.lecons import SEUIL
@@ -3529,11 +3551,10 @@ def _lignes_combinaison(periode, ligne, maintenant_sec: int) -> list[str]:
     if not propres and not reste:
         return []
     nom = "Combinaison (ni 02 h, ni niveau évident, prix étiré)"
-    if (len(reste) < REGARD_MARQUES_ORDRES
-            and maintenant_sec < REGARD_MARQUES_UTC):
+    if avant_le_regard("combinaison", len(reste), maintenant_sec):
         return [f"{nom} : {len(propres)} ordre(s) sans aucune marque sur "
                 f"{len(propres) + len(reste)} ; aucun taux avant le regard "
-                f"({REGARD_MARQUES_ORDRES} ordres marqués ou le 31/12)"]
+                f"({libelle_du_regard('combinaison')})"]
     if len(propres) < 20 or len(reste) < 20:
         return [f"{nom} : {len(propres)} ordre(s) sans marque, {len(reste)} "
                 "marqué(s) : trop peu pour conclure"]

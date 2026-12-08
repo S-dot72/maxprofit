@@ -206,16 +206,17 @@ def test_les_marques_etendues_ne_jugent_que_les_ordres_d_apres():
         assert m(nom, {"marquage": 1.0}) is None, nom
         assert m(nom, {"marquage": 1.0, "marquage_etendu": 1.0}) is False
         assert m(nom, {"marquage_etendu": 1.0, "marque_" + nom: 1.0}) is True
-    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
+    from maxprofit.live.plan_demo import REGARD_FIXE_UTC, texte_du_bilan
     ordres = ([_ordre(i, True, marquage=1.0) for i in range(30)]
               + [_ordre(100 + i, i % 2 == 0, marquage=1.0,
                         marquage_etendu=1.0, marque_vagues_longues=1.0)
                  for i in range(10)]
               + [_ordre(200 + i, True, marquage=1.0, marquage_etendu=1.0)
                  for i in range(5)])
-    texte = texte_du_bilan(ordres, REGARD_MARQUES_UTC - 86400)
+    texte = texte_du_bilan(ordres, REGARD_FIXE_UTC["bougie_moyenne"] - 86400)
     assert "F3, vagues longues : 10 ordre(s) marqué(s) sur 15" in texte
-    assert "F1, bougie d'entrée moyenne : 0 ordre(s) marqué(s) sur 15" in texte
+    assert ("F1, bougie d'entrée moyenne : 0 ordre(s) marqué(s) sur 15 ; "
+            "aucun taux avant le regard (le 24/12)") in texte
 
 
 def _ordre(i, gagne, **ctx):
@@ -369,8 +370,9 @@ def test_chaque_filtre_se_juge_sur_les_ordres_qui_ont_sa_mesure():
 def test_la_combinaison_pre_inscrite_est_jugee_au_regard():
     """Avenant du 02/12 (soir) : les ordres sans aucune des trois marques
     (02 h, niveau évident, prix pas étiré) contre le reste, barre 55 %."""
-    from maxprofit.live.plan_demo import REGARD_MARQUES_UTC, texte_du_bilan
-    avant = REGARD_MARQUES_UTC - 86400
+    from maxprofit.live.plan_demo import (
+        REGARD_FIXE_UTC, REGARD_MARQUES_UTC, texte_du_bilan)
+    avant = REGARD_FIXE_UTC["combinaison"] - 86400
     nom = "Combinaison (ni 02 h, ni niveau évident, prix étiré)"
 
     def lot(gains_propres, n_reste=60):
@@ -410,8 +412,11 @@ def test_la_combinaison_pre_inscrite_est_jugee_au_regard():
              {f"o{i}" for i in range(20, 40)}]
     assert f"{nom} ✓ sans marque : 20/20" in texte_du_bilan(
         vingt, REGARD_MARQUES_UTC)
-    # 100 ordres marqués : le regard vient avant la date.
+    # Regard repoussé au 24/12 (07/12) : 100 ordres marqués ne l'avancent plus.
     texte = texte_du_bilan(lot(24, n_reste=100), avant)
+    assert (f"{nom} : 40 ordre(s) sans aucune marque sur 140 ; aucun taux "
+            "avant le regard (le 24/12)") in texte
+    texte = texte_du_bilan(lot(24, n_reste=100), REGARD_FIXE_UTC["combinaison"])
     assert f"{nom} ✓ sans marque : 24/40" in texte
     # Trop peu d'ordres propres : pas de conclusion.
     peu = [o for o in lot(24) if o.order_id not in
@@ -508,3 +513,23 @@ def test_la_marque_de_l_heure_a_son_propre_repere():
     texte = texte_du_bilan(ordres, REGARD_MARQUES_UTC - 86400)
     assert "Contre l'heure en cours : 4 ordre(s) marqué(s) sur 10" in texte
     assert "F3, vagues longues : 0 ordre(s) marqué(s) sur 30" in texte
+
+
+def test_f1_attend_le_24_12_meme_a_100_ordres_marques():
+    """Décidé le 07/12 : le regard de F1 et de la combinaison est le 24/12,
+    quel que soit le nombre d'ordres marqués. Les autres filtres gardent le
+    leur (100 ordres marqués ou le 31/12)."""
+    from maxprofit.live.plan_demo import REGARD_FIXE_UTC, texte_du_bilan
+    le_24 = REGARD_FIXE_UTC["bougie_moyenne"]
+    assert le_24 == REGARD_FIXE_UTC["combinaison"] == 1798070400
+    ordres = ([_ordre(i, i % 2 == 0, marquage=1.0, marquage_etendu=1.0,
+                      marque_bougie_moyenne=1.0, marque_niveau_evident=1.0)
+               for i in range(100)]
+              + [_ordre(200 + i, True, marquage=1.0, marquage_etendu=1.0)
+                 for i in range(30)])
+    texte = texte_du_bilan(ordres, le_24 - 1)
+    assert ("F1, bougie d'entrée moyenne : 100 ordre(s) marqué(s) sur 130 ; "
+            "aucun taux avant le regard (le 24/12)") in texte
+    assert "Niveau évident ⚑ marqués : 50/100" in texte, "règle inchangée"
+    texte = texte_du_bilan(ordres, le_24)
+    assert "F1, bougie d'entrée moyenne ⚑ marqués : 50/100" in texte
