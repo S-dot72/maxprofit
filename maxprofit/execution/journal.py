@@ -420,6 +420,18 @@ class JournalExecution:
             (self.campagne,)).fetchone()
         return float(ligne[0])
 
+    def derniers_resultats(self, n: int = 10) -> list[tuple[int, str]]:
+        """(instant du clic en ms, résultat) des `n` derniers ordres DÉNOUÉS
+        de la campagne, le plus récent d'abord. Une requête légère : la pause
+        après deux pertes la consulte avant chaque ordre."""
+        lignes = self.conn.execute(
+            """SELECT clic_ts_ms, resultat FROM executions
+               WHERE campagne = ? AND accepte = 1
+                 AND resultat IN ('win', 'loose', 'draw')
+               ORDER BY clic_ts_ms DESC LIMIT ?""",
+            (self.campagne, int(n))).fetchall()
+        return [(int(ts), str(r)) for ts, r in lignes]
+
     def toutes(self, autres_campagnes: tuple[str, ...] = ()) -> list[Execution]:
         """Les ordres de la campagne, et ceux d'`autres_campagnes` avant eux.
 

@@ -352,6 +352,9 @@ def _course_trading(tmp_path, resultats, capital=250.0):
 @pytest.fixture(autouse=True)
 def _sans_delai(monkeypatch):
     monkeypatch.setattr("maxprofit.live.plan_demo.DELAI_INDEPENDANCE_SEC", 0)
+    # Les pertes s'y enchaînent exprès : la pause après deux pertes a ses
+    # propres tests (test_pause_pertes.py).
+    monkeypatch.setattr("maxprofit.live.plan_demo.PERTES_AVANT_PAUSE", None)
 
 
 def test_trading_seul_sans_martingale_et_arret_a_l_objectif(tmp_path):

@@ -272,6 +272,25 @@ def marque(nom: str, ctx) -> bool | None:
 BOUGIE_ENTREE_EXCLUE: tuple[float, float] | None = (1.02, 1.36)
 VAGUES_MAX_MINUTES: float | None = 31.0
 
+#: Demandé le 08/12 : « trouve un moyen pour éviter les 3 loss ». Après
+#: `PERTES_AVANT_PAUSE` pertes réelles d'affilée, plus d'ordre réel : les
+#: signaux sont suivis À BLANC, jugés à leur échéance sur nos bougies, et la
+#: course reprend au premier qui aurait gagné. `None` coupe la règle.
+#:
+#: - Une égalité ne compte ni comme perte ni comme gain.
+#: - La pause n'interrompt jamais une session : le pas suivant d'une
+#:   martingale part quoi qu'il arrive ; c'est entre deux sessions qu'elle
+#:   s'engage.
+#: - Après un redémarrage, deux pertes en tête du journal la remettent : on ne
+#:   sait plus si un gain à blanc l'avait levée, et dans le doute on ne joue
+#:   pas.
+PERTES_AVANT_PAUSE: int | None = 2
+#: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
+#: (trou de collecte).
+DELAI_MAX_BLANC_SEC = 900
+#: La pause se revérifie au plus une fois par minute pour /etat.
+VERIFIER_PAUSE_SEC = 60
+
 #: Le regard sur les ordres marqués : 100 ordres marqués par un filtre, ou le
 #: 31/12 00:00 UTC au plus tard. Avant, /bilan ne donne que des comptes.
 REGARD_MARQUES_ORDRES = 100
@@ -1002,6 +1021,15 @@ class CoursePlanDemo:
         #: appliqué par le thread de la course, seul à toucher à son état.
         self.demande_recalage: float | None = None
         self._verrou_demandes = threading.Lock()
+        #: La pause après deux pertes : les signaux suivis à blanc (paire,
+        #: achat ?, prix d'entrée, échéance en s), l'instant du dernier gain à
+        #: blanc (ms), le dernier ordre dont la pause a été annoncée, et
+        #: l'état de la pause pour /etat.
+        self._a_blanc: list[tuple[str, bool, float, int]] = []
+        self._gain_a_blanc_ms = 0
+        self._pause_annoncee_ms = 0
+        self._pause_active = False
+        self._pause_verifiee_ts = 0
         #: Pourquoi aucun ordre ne part en ce moment, s'il y a une raison.
         self.attente_confirmation: str | None = None
         #: Le dernier ordre pour lequel un silence a déjà été signalé.
@@ -2290,6 +2318,7 @@ class CoursePlanDemo:
             self._sauvegarder()
         if recalage is not None:
             self._prevenir(self._recaler_le_capital(recalage))
+        self._juger_les_signaux_a_blanc()
         if self._un_ordre_reste_a_confirmer():
             return False
         if self.etat.session is None:
@@ -2312,9 +2341,127 @@ class CoursePlanDemo:
             self.etat.pas_sautes_independance += 1
             self.etat.noter("independance")
             return False
+        if self._en_pause_apres_pertes():
+            self._suivre_a_blanc(signal)
+            return False
         self.etat.noter("ordres")
         self.jouer_un_pas(signal)
+        self._annoncer_la_pause_si_besoin()
         return True
+
+    # --- la pause après deux pertes ----------------------------------------
+
+    def _pertes_daffilee(self) -> int:
+        """Les pertes réelles d'affilée depuis le dernier gain, réel ou à
+        blanc. Une égalité ne compte pas."""
+        if PERTES_AVANT_PAUSE is None:
+            return 0
+        try:
+            derniers = self.journal.derniers_resultats(PERTES_AVANT_PAUSE + 8)
+        except Exception as erreur:              # noqa: BLE001
+            log.warning("Journal illisible pour la pause : %s", erreur)
+            return 0
+        n = 0
+        for ts, resultat in derniers:
+            if ts <= self._gain_a_blanc_ms or resultat == "win":
+                break
+            if resultat == "loose":
+                n += 1
+        return n
+
+    def _en_pause_apres_pertes(self) -> bool:
+        """Vrai si la course ne doit plus passer d'ordre réel : assez de
+        pertes d'affilée, et aucune session en cours."""
+        if PERTES_AVANT_PAUSE is None or self.etat.session is not None:
+            return False
+        self._pause_active = self._pertes_daffilee() >= PERTES_AVANT_PAUSE
+        self._pause_verifiee_ts = int(time.time())
+        return self._pause_active
+
+    def _annoncer_la_pause_si_besoin(self) -> None:
+        """Après un ordre : si la pause commence, le dire UNE fois."""
+        if not self._en_pause_apres_pertes():
+            return
+        try:
+            dernier = self.journal.derniers_resultats(1)
+        except Exception:                        # noqa: BLE001
+            dernier = []
+        ts = dernier[0][0] if dernier else 0
+        if ts == self._pause_annoncee_ms:
+            return
+        self._pause_annoncee_ms = ts
+        self.etat.noter("pause_pertes")
+        self._prevenir(
+            f"⏸ <b>{PERTES_AVANT_PAUSE} pertes d'affilée</b> : plus d'ordre "
+            f"réel pour l'instant. Les signaux suivants sont suivis à blanc ; "
+            f"la course reprend dès que l'un d'eux aurait gagné.")
+
+    def _suivre_a_blanc(self, signal) -> None:
+        """Le signal n'est pas joué : il est noté, et jugé à son échéance."""
+        bougies = getattr(self, "_bougies_du_signal", None) or []
+        if not bougies:
+            return
+        derniere = bougies[-1]
+        echeance = derniere.ts_sec + 60 + int(signal.expiry_sec)
+        achat = signal.direction is Direction.CALL
+        self._a_blanc.append((signal.pair, achat, float(derniere.close),
+                              echeance))
+        self.etat.noter("a_blanc")
+        log.info("%s %s suivi à blanc (pause après %d pertes) : entrée %s, "
+                 "échéance %s.", signal.pair, signal.direction.name,
+                 PERTES_AVANT_PAUSE, derniere.close, echeance)
+
+    def _juger_les_signaux_a_blanc(self) -> None:
+        """Juge les signaux à blanc échus sur nos bougies : la clôture de la
+        minute qui finit à l'échéance contre le prix d'entrée (égalité =
+        perte). Le premier gagnant lève la pause."""
+        if not self._a_blanc:
+            return
+        maintenant = int(time.time())
+        restants = []
+        for k, (paire, achat, entree, echeance) in enumerate(self._a_blanc):
+            if maintenant < echeance + 60:
+                restants.append((paire, achat, entree, echeance))
+                continue
+            sortie = None
+            if paire in self.paires_collectees:
+                try:
+                    for b in self.bougies_collectees(paire, 40):
+                        if b.ts_sec == echeance - 60:
+                            sortie = b.close
+                            break
+                except BotError:
+                    sortie = None
+            if sortie is None:
+                if maintenant - echeance < DELAI_MAX_BLANC_SEC:
+                    restants.append((paire, achat, entree, echeance))
+                else:
+                    self.etat.noter("a_blanc_perdu_de_vue")
+                continue
+            gagne = sortie > entree if achat else sortie < entree
+            self.etat.noter("a_blanc_gagne" if gagne else "a_blanc_perdu")
+            if gagne:
+                self._gain_a_blanc_ms = maintenant * 1000
+                self._pause_active = False
+                self._prevenir(
+                    f"▶️ <b>Reprise</b> : {paire.replace('_otc', '')} "
+                    f"{'CALL' if achat else 'PUT'} aurait gagné à blanc "
+                    f"({entree} → {sortie}) ; les ordres réels reprennent.")
+                restants = []
+                break
+        self._a_blanc = restants
+
+    def _ligne_pause(self) -> str:
+        if PERTES_AVANT_PAUSE is None:
+            return ""
+        if self.etat.session is None and \
+                int(time.time()) - self._pause_verifiee_ts >= VERIFIER_PAUSE_SEC:
+            self._en_pause_apres_pertes()
+        if not self._pause_active:
+            return ""
+        return (f"  ⏸ pause après {PERTES_AVANT_PAUSE} pertes d'affilée : "
+                f"{len(self._a_blanc)} signal(aux) suivi(s) à blanc, reprise "
+                f"au premier qui aurait gagné")
 
     def _signaler_un_silence(self) -> None:
         """Prévient UNE fois quand aucun ordre n'est parti depuis
@@ -3018,7 +3165,8 @@ class CoursePlanDemo:
                     f"objectif +{e.plan.objectif_journalier_pct:.0f} %, arrêt "
                     f"à −{e.plan.perte_journaliere_max_pct:.0f} %)  "
                     f"ordres {j.sessions_jouees} dont {j.sessions_gagnees} "
-                    f"gagnés{pause}" + self._ligne_apprentissage())
+                    f"gagnés{pause}" + self._ligne_apprentissage()
+                    + self._ligne_pause())
         else:
             base = (f"jour {e.jour}/{e.plan.jours}  solde {e.solde:.2f} $  "
                     f"sessions "
@@ -3029,7 +3177,7 @@ class CoursePlanDemo:
                     + (f"🎯 fin du plan {self.capital_vise():.2f} $  "
                        if e.plan.objectif_journalier_pct is not None else "")
                     + f"réancrages {len(e.reancrages)}"
-                    + self._ligne_apprentissage())
+                    + self._ligne_apprentissage() + self._ligne_pause())
         # Les compteurs d'activité viennent APRÈS le plan mais ils sont le
         # seul moyen de dire qu'une course sans ordre est vivante.
         depuis = (int(time.time()) - e.demarre_ts) // 60 if e.demarre_ts else 0
@@ -3246,6 +3394,11 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
                       for k, v in sorted(a.items())
                       if k.startswith("critere_") and v)
             + _texte_des_marques(a)
+            + (f" ; pause après {PERTES_AVANT_PAUSE or 2} pertes : "
+               f"{a.get('pause_pertes', 0)} fois, {a.get('a_blanc', 0)} "
+               f"signal(aux) à blanc ({a.get('a_blanc_gagne', 0)} gagné(s), "
+               f"{a.get('a_blanc_perdu', 0)} perdu(s))"
+               if a.get("pause_pertes") or a.get("a_blanc") else "")
             + f" ; {a.get('retenus', 0)} "
             f"retenu(s), {a.get('independance', 0)} pas reporté(s) "
             f"(indépendance), {a.get('ordres', 0)} ordre(s).")
