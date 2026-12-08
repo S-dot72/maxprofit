@@ -163,6 +163,10 @@ def _martingale_en_trois_pas(monkeypatch):
     # La confirmation M1 a ses propres tests (test_confirmation_m1.py) : ici,
     # les signaux scriptés doivent être joués dès qu'ils sont émis.
     monkeypatch.setenv("CONFIRMATION_M1", "0")
+    # La pause après deux pertes (08/12) a ses propres tests
+    # (test_pause_pertes.py) : ici, les pertes s'enchaînent exprès pour
+    # éprouver le plan.
+    monkeypatch.setattr("maxprofit.live.plan_demo.PERTES_AVANT_PAUSE", None)
 
 
 @pytest.fixture
