@@ -107,6 +107,10 @@ def test_la_legende_dit_si_8e_aurait_garde_l_ordre():
         {"obstacle_inverse": 99.0}, s)
 
 
+ETUDE = ("La pause après 2 pertes (en étude, pas appliquée), rejouée sur "
+         "ces ordres : ")
+
+
 def _ordre(i, gagne):
     from maxprofit.execution.journal import Execution
     return Execution(
@@ -134,14 +138,14 @@ def test_le_bilan_compte_les_pertes_d_affilee():
     assert "Plus longue série : 3 perte(s)" in texte
     # La pause démarre après P P ; elle écarte le 3e P (perte évitée,
     # +1,60 $) et le G qui la lève (gain manqué, −1,47 $).
-    assert ("La pause après 2 pertes, rejouée sur ces ordres : 1 perte(s) "
-            "évitée(s), 1 gain(s) manqué(s), effet sur le solde "
-            "<b>+0.13 $</b>") in texte
+    assert (ETUDE + "1 perte(s) évitée(s), 1 gain(s) manqué(s), effet sur "
+            "le solde <b>+0.13 $</b>") in texte
     assert "trop peu d'ordres" in texte
     assert not re.search(r"<(?!/?b>)", texte)
 
 
-def test_la_pause_rejouee_sur_les_ordres():
+def test_la_pause_rejouee_sur_les_ordres(monkeypatch):
+    from maxprofit.live import plan_demo
     from maxprofit.live.plan_demo import _lignes_pause_rejouee
     # P P | P P G | P G : deux pertes évitées, puis le gain qui lève la
     # pause, sans profit enregistré : mise × payout du broker.
@@ -149,21 +153,32 @@ def test_la_pause_rejouee_sur_les_ordres():
         [False, False, False, False, True, False, True])]
     ordres[4].profit, ordres[4].payout_broker_pct = None, 80.0
     assert _lignes_pause_rejouee(ordres) == [
-        "La pause après 2 pertes, rejouée sur ces ordres : 2 perte(s) "
-        "évitée(s), 1 gain(s) manqué(s), effet sur le solde "
-        "<b>+1.92 $</b>"]
+        ETUDE + "2 perte(s) évitée(s), 1 gain(s) manqué(s), effet sur le "
+        "solde <b>+1.92 $</b>"]
     # P P | G | P G P : après le gain qui la lève, une seule perte ne la
     # relance pas.
     ordres = [_ordre(i, g) for i, g in enumerate(
         [False, False, True, False, True, False])]
     assert _lignes_pause_rejouee(ordres) == [
-        "La pause après 2 pertes, rejouée sur ces ordres : 0 perte(s) "
-        "évitée(s), 1 gain(s) manqué(s), effet sur le solde "
-        "<b>-1.47 $</b>"]
+        ETUDE + "0 perte(s) évitée(s), 1 gain(s) manqué(s), effet sur le "
+        "solde <b>-1.47 $</b>"]
     assert _lignes_pause_rejouee(
         [_ordre(i, i % 2 == 0) for i in range(6)]) == [
-        "La pause après 2 pertes, rejouée sur ces ordres : jamais "
-        "déclenchée"]
+        ETUDE + "jamais déclenchée"]
+    # Appliquée, elle écarte les ordres pour de bon : le journal ne les a
+    # plus, et ce sont les compteurs à blanc de /etat qui la jugent.
+    monkeypatch.setattr(plan_demo, "PERTES_AVANT_PAUSE", 2)
+    assert _lignes_pause_rejouee(ordres) == [
+        "La pause après 2 pertes est appliquée : les compteurs à blanc de "
+        "/etat disent ce qu'elle évite"]
+
+
+def test_la_pause_est_en_etude_et_pas_appliquee():
+    """09/12 : « laisse-le en étude, ne l'applique pas maintenant, ça va
+    ralentir les ordres pour les autres études ». """
+    from maxprofit.live import plan_demo
+    assert plan_demo.PERTES_AVANT_PAUSE is None
+    assert plan_demo.PAUSE_ETUDIEE_APRES == 2
 
 
 def test_des_pertes_groupees_sont_dites_enchainees():
