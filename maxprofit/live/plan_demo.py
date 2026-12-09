@@ -320,7 +320,17 @@ PAUSE_ETUDIEE_APRES = 2
 #: après deux pertes ne sont plus joués : leurs études perdent ces ordres.
 #: Les ordres pris sous le renfort portent `renfort` dans leur contexte, et
 #: /bilan dit combien ils gagnent.
-RENFORT_APRES_PERTES: int | None = 2
+#:
+#: ⚠ EN ÉTUDE DEPUIS LE 09/12 AU MATIN, PAS APPLIQUÉ (`None`). Il a été
+#: appliqué par erreur quelques heures dans la nuit ; l'utilisateur voulait
+#: « laisse les en études pour que les ordres continuent normalement ».
+#: La course joue tous ses ordres ; /bilan compare, parmi les ordres pris
+#: juste après `RENFORT_ETUDIE_APRES` pertes, ceux que le renfort aurait
+#: gardés et ceux qu'il aurait écartés. Pour l'appliquer :
+#: `RENFORT_APRES_PERTES = 2`.
+RENFORT_APRES_PERTES: int | None = None
+#: Le seuil du renfort que /bilan étudie tant qu'il n'est pas appliqué.
+RENFORT_ETUDIE_APRES = 2
 MARQUES_EPROUVEES: tuple[str, ...] = ("marque_contre_heure", "marque_lecon")
 #: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
 #: (trou de collecte).
@@ -3862,13 +3872,7 @@ def _lignes_series(ordres) -> list[str]:
         sortie.append(f"Juste après 2 pertes : {sum(apres_deux)}/"
                       f"{len(apres_deux)} perdus "
                       f"({sum(apres_deux) / len(apres_deux):.0%})")
-    renforces = [p for e, p in zip(ordres, perdus)
-                 if _contexte_de(e).get("renfort")]
-    if renforces:
-        sortie.append(f"Pris sous le renfort après 2 pertes (depuis le "
-                      f"09/12 : ni contre l'heure ni contre une leçon) : "
-                      f"{sum(renforces)}/{len(renforces)} perdus "
-                      f"({sum(renforces) / len(renforces):.0%})")
+    sortie += _lignes_renfort(ordres, perdus)
     for k in (2, 3):
         vues = sum(1 for s in series if s >= k)
         sortie.append(f"Séries de {k} pertes ou plus : {vues} "
@@ -3903,6 +3907,53 @@ def _profit_de(e) -> float:
         return e.mise * (e.payout_broker_pct or e.payout_flux_pct
                          or 92.0) / 100
     return -e.mise
+
+
+def _lignes_renfort(ordres, perdus) -> list[str]:
+    """Le renfort après deux pertes, vu sur les ordres réels.
+
+    En étude (non appliqué) : parmi les ordres pris juste après
+    `RENFORT_ETUDIE_APRES` pertes d'affilée, ceux qu'il aurait gardés (ni
+    contre l'heure en cours ni écartés par une leçon) contre ceux qu'il
+    aurait écartés, et ce que les écarter aurait changé au solde. Seuls
+    comptent les ordres pris quand ces deux filtres marquaient (depuis le
+    05/12) : avant, leurs signaux n'étaient pas joués du tout.
+
+    Appliqué : les ordres qu'il écarte ne sont plus joués, et seuls ceux
+    qu'il a laissés partir (contexte `renfort`) se mesurent.
+    """
+    if RENFORT_APRES_PERTES is not None:
+        sous = [p for e, p in zip(ordres, perdus)
+                if _contexte_de(e).get("renfort")]
+        if not sous:
+            return []
+        return [f"Pris sous le renfort après {RENFORT_APRES_PERTES} pertes "
+                f"(ni contre l'heure ni contre une leçon) : {sum(sous)}/"
+                f"{len(sous)} perdus ({sum(sous) / len(sous):.0%})"]
+    seuil = RENFORT_ETUDIE_APRES
+    regimes = (REGIME_DES_MARQUES["contre_heure"], REGIME_DES_MARQUES["lecon"])
+    gardes, ecartes = [], []
+    pertes = 0
+    for e, perdu in zip(ordres, perdus):
+        ctx = _contexte_de(e)
+        if pertes >= seuil and all(ctx.get(r) for r in regimes):
+            marque = any(ctx.get(m) for m in MARQUES_EPROUVEES)
+            (ecartes if marque else gardes).append(e)
+        pertes = pertes + 1 if perdu else 0
+    entete = (f"Renfort après {seuil} pertes (en étude, pas appliqué), sur "
+              f"les ordres pris juste après {seuil} pertes : ")
+    if not gardes and not ecartes:
+        return [entete + "aucun ordre encore"]
+
+    def taux(liste):
+        if not liste:
+            return "aucun"
+        g = sum(e.resultat == "win" for e in liste)
+        return f"{g}/{len(liste)} gagnés ({g / len(liste):.0%})"
+    effet = -sum(_profit_de(e) for e in ecartes)
+    return [entete + f"ceux qu'il aurait gardés {taux(gardes)}, ceux qu'il "
+            f"aurait écartés {taux(ecartes)} ; les écarter aurait changé le "
+            f"solde de <b>{effet:+.2f} $</b>"]
 
 
 def _lignes_pause_rejouee(ordres) -> list[str]:
