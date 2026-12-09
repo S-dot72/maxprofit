@@ -299,6 +299,29 @@ VAGUES_MAX_MINUTES: float | None = 31.0
 PERTES_AVANT_PAUSE: int | None = None
 #: Le seuil de la pause que /bilan rejoue tant qu'elle n'est pas appliquée.
 PAUSE_ETUDIEE_APRES = 2
+
+#: Demandé le 09/12, après une perte prise juste à la reprise d'une pause :
+#: « aucune règle ne peut garantir que l'ordre suivant va gagner mais il peut
+#: augmenter ses chances de gagner ». Après `RENFORT_APRES_PERTES` pertes
+#: réelles d'affilée, l'ordre suivant ne part que sur un signal que les deux
+#: filtres FONDÉS SUR DES CHIFFRES laissent passer (`MARQUES_EPROUVEES`) :
+#:
+#: - pas contre l'heure en cours (`SEUIL_CONTRE_HEURE` : sur 488 signaux
+#:   rejoués, le tiers le plus contre l'heure gagnait 51 %, les autres 63 et
+#:   66 %) ;
+#: - pas écarté par une leçon (étalonnée sur les signaux anciens, confirmée
+#:   sur des signaux jamais vus).
+#:
+#: Le reste du temps, ces deux filtres ne font que marquer (les études du
+#: mois). Un signal qu'ils auraient écarté n'est pas rejoué plus tard : la
+#: course attend le suivant. `None` coupe la règle.
+#:
+#: ⚠ Les ordres marqués contre l'heure ou par une leçon qui tombent juste
+#: après deux pertes ne sont plus joués : leurs études perdent ces ordres.
+#: Les ordres pris sous le renfort portent `renfort` dans leur contexte, et
+#: /bilan dit combien ils gagnent.
+RENFORT_APRES_PERTES: int | None = 2
+MARQUES_EPROUVEES: tuple[str, ...] = ("marque_contre_heure", "marque_lecon")
 #: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
 #: (trou de collecte).
 DELAI_MAX_BLANC_SEC = 900
@@ -1044,6 +1067,9 @@ class CoursePlanDemo:
         self._pause_annoncee_ms = 0
         self._pause_active = False
         self._pause_verifiee_ts = 0
+        #: Le renfort après deux pertes est-il en vigueur ? Tenu par le fil
+        #: de la course, lu par /etat (qui ne touche pas au journal).
+        self._renfort_actif = False
         #: Pourquoi aucun ordre ne part en ce moment, s'il y a une raison.
         self.attente_confirmation: str | None = None
         #: Le dernier ordre pour lequel un silence a déjà été signalé.
@@ -1407,6 +1433,9 @@ class CoursePlanDemo:
         self.etat.paires_sans_historique = sans_historique
         self.etat.paires_hors_calibration = hors_calibration
         self.etat.paires_perdantes = sorted(ecartees)
+        if not retenus:
+            return None
+        retenus = self._renforcer_apres_pertes(retenus)
         if not retenus:
             return None
         # ⚠ LA MEILLEURE PAIRE D'ABORD, pas la première trouvée.
@@ -2333,6 +2362,7 @@ class CoursePlanDemo:
         if recalage is not None:
             self._prevenir(self._recaler_le_capital(recalage))
         self._juger_les_signaux_a_blanc()
+        self._verifier_les_pertes()
         if self._un_ordre_reste_a_confirmer():
             return False
         if self.etat.session is None:
@@ -2360,6 +2390,7 @@ class CoursePlanDemo:
             return False
         self.etat.noter("ordres")
         self.jouer_un_pas(signal)
+        self._verifier_les_pertes(forcer=True)
         self._annoncer_la_pause_si_besoin()
         return True
 
@@ -2367,13 +2398,15 @@ class CoursePlanDemo:
 
     def _pertes_daffilee(self) -> int:
         """Les pertes réelles d'affilée depuis le dernier gain, réel ou à
-        blanc. Une égalité ne compte pas."""
-        if PERTES_AVANT_PAUSE is None:
+        blanc. Une égalité ne compte pas. Lu pour la pause et le renfort."""
+        seuils = [s for s in (PERTES_AVANT_PAUSE, RENFORT_APRES_PERTES) if s]
+        if not seuils:
             return 0
         try:
-            derniers = self.journal.derniers_resultats(PERTES_AVANT_PAUSE + 8)
+            derniers = self.journal.derniers_resultats(max(seuils) + 8)
         except Exception as erreur:              # noqa: BLE001
-            log.warning("Journal illisible pour la pause : %s", erreur)
+            log.warning("Journal illisible pour les pertes d'affilée : %s",
+                        erreur)
             return 0
         n = 0
         for ts, resultat in derniers:
@@ -2391,6 +2424,45 @@ class CoursePlanDemo:
         self._pause_active = self._pertes_daffilee() >= PERTES_AVANT_PAUSE
         self._pause_verifiee_ts = int(time.time())
         return self._pause_active
+
+    def _verifier_les_pertes(self, forcer: bool = False) -> None:
+        """Remet à jour, depuis le fil de la course, ce que /etat affiche de
+        la pause et du renfort : au plus une fois par `VERIFIER_PAUSE_SEC`,
+        ou tout de suite après un ordre (`forcer`). /etat tourne dans un
+        autre fil et ne lit jamais le journal de la course."""
+        maintenant = int(time.time())
+        if not forcer and \
+                maintenant - self._pause_verifiee_ts < VERIFIER_PAUSE_SEC:
+            return
+        n = self._pertes_daffilee()
+        self._pause_verifiee_ts = maintenant
+        self._pause_active = (PERTES_AVANT_PAUSE is not None
+                              and n >= PERTES_AVANT_PAUSE)
+        self._renfort_actif = (RENFORT_APRES_PERTES is not None
+                               and n >= RENFORT_APRES_PERTES)
+
+    def _renforcer_apres_pertes(self, retenus: list) -> list:
+        """Après `RENFORT_APRES_PERTES` pertes d'affilée, ne garde que les
+        signaux que les filtres éprouvés laissent passer (voir la
+        constante), et étiquette `renfort` ceux qu'elle garde."""
+        if RENFORT_APRES_PERTES is None or not retenus:
+            return retenus
+        self._renfort_actif = self._pertes_daffilee() >= RENFORT_APRES_PERTES
+        if not self._renfort_actif:
+            return retenus
+        gardes = []
+        for retenu in retenus:
+            signal, ctx = retenu[0], retenu[1]
+            motifs = [m for m in MARQUES_EPROUVEES if ctx.get(m)]
+            if motifs:
+                self.etat.noter("renfort")
+                log.info("%s %s non joué : %d pertes d'affilée, et il est "
+                         "marqué %s.", signal.pair, signal.direction.name,
+                         RENFORT_APRES_PERTES, ", ".join(motifs))
+                continue
+            ctx["renfort"] = 1.0
+            gardes.append(retenu)
+        return gardes
 
     def _annoncer_la_pause_si_besoin(self) -> None:
         """Après un ordre : si la pause commence, le dire UNE fois."""
@@ -2477,17 +2549,23 @@ class CoursePlanDemo:
         self._a_blanc = restants
 
     def _ligne_pause(self) -> str:
-        if PERTES_AVANT_PAUSE is None:
-            return ""
-        if int(time.time()) - self._pause_verifiee_ts >= VERIFIER_PAUSE_SEC:
-            self._en_pause_apres_pertes()
-        if not self._pause_active:
+        """Pour /etat, qui tourne hors du fil de la course : lit l'état tenu
+        par `_verifier_les_pertes`, jamais le journal."""
+        if PERTES_AVANT_PAUSE is None or not self._pause_active:
             return ""
         return (f"  ⏸ pause après {PERTES_AVANT_PAUSE} pertes d'affilée : "
                 f"{len(self._a_blanc)} signal(aux) suivi(s) à blanc, reprise "
                 f"au premier qui aurait gagné"
                 + self._pas_en_attente(" ; la session en cours attend son "
                                        "pas {}"))
+
+    def _ligne_renfort(self) -> str:
+        """Pour /etat : le renfort en vigueur, lu sans toucher au journal."""
+        if RENFORT_APRES_PERTES is None or not self._renfort_actif:
+            return ""
+        return (f"  🛡 renfort après {RENFORT_APRES_PERTES} pertes "
+                f"d'affilée : le prochain ordre ne part ni contre l'heure en "
+                f"cours ni contre une leçon")
 
     def _signaler_un_silence(self) -> None:
         """Prévient UNE fois quand aucun ordre n'est parti depuis
@@ -3192,7 +3270,7 @@ class CoursePlanDemo:
                     f"à −{e.plan.perte_journaliere_max_pct:.0f} %)  "
                     f"ordres {j.sessions_jouees} dont {j.sessions_gagnees} "
                     f"gagnés{pause}" + self._ligne_apprentissage()
-                    + self._ligne_pause())
+                    + self._ligne_pause() + self._ligne_renfort())
         else:
             base = (f"jour {e.jour}/{e.plan.jours}  solde {e.solde:.2f} $  "
                     f"sessions "
@@ -3203,7 +3281,8 @@ class CoursePlanDemo:
                     + (f"🎯 fin du plan {self.capital_vise():.2f} $  "
                        if e.plan.objectif_journalier_pct is not None else "")
                     + f"réancrages {len(e.reancrages)}"
-                    + self._ligne_apprentissage() + self._ligne_pause())
+                    + self._ligne_apprentissage() + self._ligne_pause()
+                    + self._ligne_renfort())
         # Les compteurs d'activité viennent APRÈS le plan mais ils sont le
         # seul moyen de dire qu'une course sans ordre est vivante.
         depuis = (int(time.time()) - e.demarre_ts) // 60 if e.demarre_ts else 0
@@ -3425,6 +3504,9 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
                f"signal(aux) à blanc ({a.get('a_blanc_gagne', 0)} gagné(s), "
                f"{a.get('a_blanc_perdu', 0)} perdu(s))"
                if a.get("pause_pertes") or a.get("a_blanc") else "")
+            + (f" ; renfort après {RENFORT_APRES_PERTES or 2} pertes : "
+               f"{a['renfort']} signal(aux) non joué(s) (contre l'heure ou "
+               f"une leçon)" if a.get("renfort") else "")
             + f" ; {a.get('retenus', 0)} "
             f"retenu(s), {a.get('independance', 0)} pas reporté(s) "
             f"(indépendance), {a.get('ordres', 0)} ordre(s).")
@@ -3780,6 +3862,13 @@ def _lignes_series(ordres) -> list[str]:
         sortie.append(f"Juste après 2 pertes : {sum(apres_deux)}/"
                       f"{len(apres_deux)} perdus "
                       f"({sum(apres_deux) / len(apres_deux):.0%})")
+    renforces = [p for e, p in zip(ordres, perdus)
+                 if _contexte_de(e).get("renfort")]
+    if renforces:
+        sortie.append(f"Pris sous le renfort après 2 pertes (depuis le "
+                      f"09/12 : ni contre l'heure ni contre une leçon) : "
+                      f"{sum(renforces)}/{len(renforces)} perdus "
+                      f"({sum(renforces) / len(renforces):.0%})")
     for k in (2, 3):
         vues = sum(1 for s in series if s >= k)
         sortie.append(f"Séries de {k} pertes ou plus : {vues} "

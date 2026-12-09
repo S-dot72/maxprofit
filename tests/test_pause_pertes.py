@@ -193,7 +193,11 @@ def test_le_pas_suivant_d_une_session_attend_la_reprise(fabriquer,
     assert c.etat.session is session and session.pas_joues == 2, (
         "la session attend son pas, elle n'est ni coupée ni soldée")
     c.etat.bougies_evaluees = 10
-    c._pause_active, c._pause_verifiee_ts = False, 0     # /etat la revérifie
+    # /etat lit l'état que le fil de la course revérifie (au plus une
+    # fois par minute) : jamais le journal lui-même.
+    c._pause_active, c._pause_verifiee_ts = False, 0
+    assert "; la session en cours attend" not in c.resume()
+    c._verifier_les_pertes()
     assert "; la session en cours attend son pas 3" in c.resume()
     _, _, _, echeance = c._a_blanc[0]
     c.bougies_collectees = lambda p, n: [_bougie(p, echeance - 60, 1.1004)]
