@@ -128,11 +128,42 @@ def test_le_bilan_compte_les_pertes_d_affilee():
     texte = texte_du_bilan([_ordre(i, g) for i, g in enumerate(issues)],
                            int(_t.time()))
     assert "Juste après une perte : 2/4 perdus" in texte
+    assert "Juste après 2 pertes : 1/2 perdus (50%)" in texte
     assert "Séries de 2 pertes ou plus : 1" in texte
     assert "Séries de 3 pertes ou plus : 1" in texte
     assert "Plus longue série : 3 perte(s)" in texte
+    # La pause démarre après P P ; elle écarte le 3e P (perte évitée,
+    # +1,60 $) et le G qui la lève (gain manqué, −1,47 $).
+    assert ("La pause après 2 pertes, rejouée sur ces ordres : 1 perte(s) "
+            "évitée(s), 1 gain(s) manqué(s), effet sur le solde "
+            "<b>+0.13 $</b>") in texte
     assert "trop peu d'ordres" in texte
     assert not re.search(r"<(?!/?b>)", texte)
+
+
+def test_la_pause_rejouee_sur_les_ordres():
+    from maxprofit.live.plan_demo import _lignes_pause_rejouee
+    # P P | P P G | P G : deux pertes évitées, puis le gain qui lève la
+    # pause, sans profit enregistré : mise × payout du broker.
+    ordres = [_ordre(i, g) for i, g in enumerate(
+        [False, False, False, False, True, False, True])]
+    ordres[4].profit, ordres[4].payout_broker_pct = None, 80.0
+    assert _lignes_pause_rejouee(ordres) == [
+        "La pause après 2 pertes, rejouée sur ces ordres : 2 perte(s) "
+        "évitée(s), 1 gain(s) manqué(s), effet sur le solde "
+        "<b>+1.92 $</b>"]
+    # P P | G | P G P : après le gain qui la lève, une seule perte ne la
+    # relance pas.
+    ordres = [_ordre(i, g) for i, g in enumerate(
+        [False, False, True, False, True, False])]
+    assert _lignes_pause_rejouee(ordres) == [
+        "La pause après 2 pertes, rejouée sur ces ordres : 0 perte(s) "
+        "évitée(s), 1 gain(s) manqué(s), effet sur le solde "
+        "<b>-1.47 $</b>"]
+    assert _lignes_pause_rejouee(
+        [_ordre(i, i % 2 == 0) for i in range(6)]) == [
+        "La pause après 2 pertes, rejouée sur ces ordres : jamais "
+        "déclenchée"]
 
 
 def test_des_pertes_groupees_sont_dites_enchainees():

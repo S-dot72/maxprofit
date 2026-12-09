@@ -3764,11 +3764,18 @@ def _lignes_series(ordres) -> list[str]:
         sortie.append(f"Juste après un gain : {sum(apres_gain)}/"
                       f"{len(apres_gain)} perdus "
                       f"({sum(apres_gain) / len(apres_gain):.0%})")
+    apres_deux = [c for a, b, c in zip(perdus, perdus[1:], perdus[2:])
+                  if a and b]
+    if apres_deux:
+        sortie.append(f"Juste après 2 pertes : {sum(apres_deux)}/"
+                      f"{len(apres_deux)} perdus "
+                      f"({sum(apres_deux) / len(apres_deux):.0%})")
     for k in (2, 3):
         vues = sum(1 for s in series if s >= k)
         sortie.append(f"Séries de {k} pertes ou plus : {vues} "
                       f"(le hasard en donnerait {attendu(k):.1f})")
     sortie.append(f"Plus longue série : {max(series, default=0)} perte(s)")
+    sortie += _lignes_pause_rejouee(ordres)
     n1, n2 = len(apres_perte), len(apres_gain)
     if n1 < 10 or n2 < 10:
         sortie.append("→ trop peu d'ordres pour conclure (10 après une "
@@ -3787,6 +3794,52 @@ def _lignes_series(ordres) -> list[str]:
                       f"(z = {z:.1f}, sous 2) : seules de meilleures "
                       f"entrées rendront les doubles pertes plus rares")
     return sortie
+
+
+def _profit_de(e) -> float:
+    """Ce que l'ordre a rapporté (> 0) ou coûté (< 0), en $."""
+    if e.profit is not None:
+        return float(e.profit)
+    if e.resultat == "win":
+        return e.mise * (e.payout_broker_pct or e.payout_flux_pct
+                         or 92.0) / 100
+    return -e.mise
+
+
+def _lignes_pause_rejouee(ordres) -> list[str]:
+    """La pause après `PERTES_AVANT_PAUSE` pertes, rejouée sur les ordres
+    réels pris dans l'ordre des clics.
+
+    Demandé le 08/12 : « en quoi ça évite une troisième perte ? ». Elle ne
+    l'empêche pas à coup sûr : l'ordre pris à la reprise peut perdre. Elle
+    écarte les ordres qui suivent deux pertes, jusqu'au premier gagnant
+    compris : elle évite les pertes tombées pendant la pause et coûte le
+    gain qui la lève. Le solde des deux dit si elle vaut quelque chose ici.
+
+    ⚠ Approximation : en pause, la course suit à blanc TOUS les signaux, et
+    pas seulement les ordres qu'elle aurait joués un par un.
+    """
+    seuil = PERTES_AVANT_PAUSE or 2
+    pertes, en_pause = 0, False
+    evitees = manques = 0
+    effet = 0.0
+    for e in ordres:
+        perdu = e.resultat == "loose"
+        if en_pause:
+            effet -= _profit_de(e)
+            if perdu:
+                evitees += 1
+            else:
+                manques += 1
+                en_pause, pertes = False, 0
+            continue
+        pertes = pertes + 1 if perdu else 0
+        en_pause = pertes >= seuil
+    entete = f"La pause après {seuil} pertes, rejouée sur ces ordres : "
+    if evitees + manques == 0:
+        return [entete + "jamais déclenchée"]
+    return [entete + f"{evitees} perte(s) évitée(s), {manques} gain(s) "
+            f"manqué(s), effet sur le solde <b>{effet:+.2f} $</b>"]
 
 
 def _pip(prix: float) -> float:
