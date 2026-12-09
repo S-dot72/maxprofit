@@ -5,7 +5,23 @@ Demandé le 09/12, après une perte prise juste à la reprise d'une pause :
 > « Aucune règle ne peut garantir que l'ordre suivant va gagner mais il peut
 > augmenter ses chances de gagner »
 
-## La règle
+## En étude depuis le 09/12 au matin : pas appliqué
+
+Il a été appliqué par erreur quelques heures, dans la nuit du 08 au 09/12,
+alors que l'utilisateur voulait le garder en étude :
+
+> « laisse les en études pour que les ordres continuent normalement »
+
+- La course joue tous ses ordres (`RENFORT_APRES_PERTES = None`).
+- `/bilan`, section « Pertes d'affilée », prend les ordres joués juste après
+  2 pertes (`RENFORT_ETUDIE_APRES`). Il compare ceux que le renfort aurait
+  gardés et ceux qu'il aurait écartés (marqués contre l'heure ou par une
+  leçon), et donne ce que les écarter aurait changé au solde. Seuls comptent
+  les ordres pris pendant que ces deux filtres marquaient (depuis le 05/12).
+- Si les ordres qu'il aurait écartés perdent nettement plus, on pourra
+  l'appliquer : `RENFORT_APRES_PERTES = 2`.
+
+## La règle, si elle est appliquée
 
 - Après 2 pertes réelles d'affilée, l'ordre suivant ne part que sur un signal
   qui ne porte aucune des deux marques éprouvées : « contre l'heure en cours »
@@ -28,7 +44,7 @@ Demandé le 09/12, après une perte prise juste à la reprise d'une pause :
 - **Les autres marques** (niveau évident, prix étiré, F1, F3, 02 h…) sont en
   étude. Rien ne dit encore qu'elles perdent plus souvent.
 
-## L'effet sur les études marquées
+## L'effet sur les études marquées, s'il est appliqué
 
 - Les ordres marqués contre l'heure ou par une leçon qui tombent juste après
   deux pertes ne sont plus joués. Leurs études (regard à 100 ordres marqués ou

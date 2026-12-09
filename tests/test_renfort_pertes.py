@@ -2,7 +2,11 @@
 garantir que l'ordre suivant va gagner mais il peut augmenter ses chances
 de gagner »). Après deux pertes réelles, l'ordre suivant ne part que sur un
 signal ni contre l'heure en cours ni écarté par une leçon ; le reste du
-temps, ces deux filtres ne font que marquer."""
+temps, ces deux filtres ne font que marquer.
+
+En étude depuis le 09/12 au matin (`None`) : la course n'écarte rien, /bilan
+compare les ordres qu'il aurait gardés et ceux qu'il aurait écartés. Ces
+tests gardent la mécanique prête à être appliquée."""
 
 from __future__ import annotations
 
@@ -145,20 +149,67 @@ def test_etat_dit_le_renfort_sans_lire_le_journal(course, monkeypatch):
     assert "renfort" not in course.resume()
 
 
-def test_le_bilan_dit_ce_que_gagnent_les_ordres_pris_sous_le_renfort():
+def test_le_bilan_dit_ce_que_gagnent_les_ordres_pris_sous_le_renfort(
+        monkeypatch):
     import time as _t
 
     from test_criteres import _ordre
 
     from maxprofit.live.plan_demo import texte_du_bilan
+    monkeypatch.setattr(plan_demo, "RENFORT_APRES_PERTES", 2)
     # P P puis un ordre pris sous le renfort, gagné ; P P puis un perdu.
     issues = [False, False, True, False, False, False]
     ordres = [_ordre(i, g) for i, g in enumerate(issues)]
     for k in (2, 5):
         ordres[k].brut = {"contexte": {"pas": 1, "renfort": 1.0}}
     texte = texte_du_bilan(ordres, int(_t.time()))
-    assert ("Pris sous le renfort après 2 pertes (depuis le 09/12 : ni "
-            "contre l'heure ni contre une leçon) : 1/2 perdus (50%)") in texte
+    assert ("Pris sous le renfort après 2 pertes (ni contre l'heure ni "
+            "contre une leçon) : 1/2 perdus (50%)") in texte
+    assert "en étude" not in texte.split("Pertes d'affilée")[1].split(
+        "Séries")[0]
+
+
+def _marque(e, **ctx):
+    """Un ordre pris quand l'heure et les leçons marquaient (depuis le
+    05/12), avec ses marques."""
+    e.brut = {"contexte": {"pas": 1, "marquage_heure": 1.0,
+                           "marquage_etendu": 1.0, **ctx}}
+    return e
+
+
+def test_en_etude_le_bilan_compare_ce_que_le_renfort_aurait_garde():
+    from test_criteres import _ordre
+
+    from maxprofit.live.plan_demo import _lignes_renfort
+    # P P | G gardé (sans marque) | P P | P écarté (contre l'heure) | G
+    # écarté (leçon, après P P P) | G hors étude (après un gain). Le 1er
+    # ordre est d'avant le marquage : seul compte celui qui suit 2 pertes.
+    issues = [False, False, True, False, False, False, True, True]
+    ordres = [_marque(_ordre(i, g)) for i, g in enumerate(issues)]
+    _marque(ordres[5], marque_contre_heure=1.0)           # P après P P
+    _marque(ordres[6], marque_lecon=1.0)                  # G après P P P
+    ordres[0].brut = {"contexte": {"pas": 1}}             # avant le 05/12
+    perdus = [not g for g in issues]
+    assert _lignes_renfort(ordres, perdus) == [
+        "Renfort après 2 pertes (en étude, pas appliqué), sur les ordres "
+        "pris juste après 2 pertes : ceux qu'il aurait gardés 1/1 gagnés "
+        "(100%), ceux qu'il aurait écartés 1/2 gagnés (50%) ; les écarter "
+        "aurait changé le solde de <b>+0.13 $</b>"]
+    # Un ordre d'avant le marquage (sans les repères) n'entre pas.
+    ordres[2].brut = {"contexte": {"pas": 1}}
+    assert "ceux qu'il aurait gardés aucun, ceux qu'il aurait écartés 1/2" \
+        in _lignes_renfort(ordres, perdus)[0]
+    assert _lignes_renfort(ordres[:2], perdus[:2]) == [
+        "Renfort après 2 pertes (en étude, pas appliqué), sur les ordres "
+        "pris juste après 2 pertes : aucun ordre encore"]
+
+
+def test_le_renfort_est_en_etude_et_pas_applique():
+    """09/12 : « laisse les en études pour que les ordres continuent
+    normalement »."""
+    assert plan_demo.RENFORT_APRES_PERTES is None
+    assert plan_demo.RENFORT_ETUDIE_APRES == 2
+    assert plan_demo.PERTES_AVANT_PAUSE is None
 
 
 def test_apres_chaque_ordre_la_course_revérifie_le_renfort(tmp_path,
