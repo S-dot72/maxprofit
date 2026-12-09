@@ -1,7 +1,10 @@
 """La pause après deux pertes d'affilée (08/12 : « trouve un moyen pour
 éviter les 3 loss »). Après deux pertes réelles, plus d'ordre réel : les
 signaux sont suivis à blanc, jugés à leur échéance sur nos bougies, et la
-course reprend au premier qui aurait gagné."""
+course reprend au premier qui aurait gagné.
+
+En étude depuis le 09/12 : la course ne l'applique pas (`None`), /bilan la
+rejoue sur les ordres réels. Ces tests gardent la mécanique prête."""
 
 from __future__ import annotations
 
@@ -23,6 +26,9 @@ T0 = T0_MS // 1000 // 60 * 60
 @pytest.fixture
 def fabriquer(tmp_path, monkeypatch):
     monkeypatch.setattr(plan_demo, "DELAI_INDEPENDANCE_SEC", 0)
+    # En étude depuis le 09/12 (`None`) : ces tests la remettent pour
+    # vérifier la mécanique, prête à être appliquée.
+    monkeypatch.setattr(plan_demo, "PERTES_AVANT_PAUSE", 2)
     monkeypatch.setenv("CONFIRMATION_M1", "0")
     monkeypatch.setenv("PAS_MAX", "2")
     numero = itertools.count()
@@ -201,12 +207,15 @@ def test_le_pas_suivant_d_une_session_attend_la_reprise(fabriquer,
     assert c.etat.session is None
 
 
-def test_la_regle_se_coupe(fabriquer, monkeypatch):
-    c, _ = fabriquer(["loose", "loose", "win"])
+def test_en_etude_la_course_joue_tous_ses_ordres(fabriquer, monkeypatch):
+    c, alertes = fabriquer(["loose", "loose", "win"])
     monkeypatch.setattr(plan_demo, "PERTES_AVANT_PAUSE", None)
     for _ in range(3):
         c.tour()
-    assert len(c.courtier.places) == 3
+    assert len(c.courtier.places) == 3, "le 3e ordre part après 2 pertes"
+    assert c._a_blanc == []
+    assert not any(a.startswith("⏸") for a in alertes)
+    c.etat.bougies_evaluees = 10
     assert "pause après" not in c.resume()
 
 

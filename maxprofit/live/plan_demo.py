@@ -288,7 +288,17 @@ VAGUES_MAX_MINUTES: float | None = 31.0
 #: - Après un redémarrage, deux pertes en tête du journal la remettent : on ne
 #:   sait plus si un gain à blanc l'avait levée, et dans le doute on ne joue
 #:   pas.
-PERTES_AVANT_PAUSE: int | None = 2
+#:
+#: ⚠ EN ÉTUDE DEPUIS LE 09/12, PAS APPLIQUÉE (`None`). Décision de
+#: l'utilisateur : « laisse-le en étude, ne l'applique pas maintenant, ça va
+#: ralentir les ordres pour les autres études dont on attend les résultats
+#: ce mois ». La course joue tous ses ordres ; /bilan rejoue la pause après
+#: `PAUSE_ETUDIEE_APRES` pertes sur ces ordres (pertes qu'elle aurait
+#: évitées, gains qu'elle aurait manqués, effet sur le solde). Pour
+#: l'appliquer : `PERTES_AVANT_PAUSE = 2`.
+PERTES_AVANT_PAUSE: int | None = None
+#: Le seuil de la pause que /bilan rejoue tant qu'elle n'est pas appliquée.
+PAUSE_ETUDIEE_APRES = 2
 #: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
 #: (trou de collecte).
 DELAI_MAX_BLANC_SEC = 900
@@ -3807,8 +3817,9 @@ def _profit_de(e) -> float:
 
 
 def _lignes_pause_rejouee(ordres) -> list[str]:
-    """La pause après `PERTES_AVANT_PAUSE` pertes, rejouée sur les ordres
-    réels pris dans l'ordre des clics.
+    """La pause après `PAUSE_ETUDIEE_APRES` pertes, rejouée sur les ordres
+    réels pris dans l'ordre des clics : c'est son étude, tant que la course
+    ne l'applique pas (depuis le 09/12).
 
     Demandé le 08/12 : « en quoi ça évite une troisième perte ? ». Elle ne
     l'empêche pas à coup sûr : l'ordre pris à la reprise peut perdre. Elle
@@ -3816,10 +3827,20 @@ def _lignes_pause_rejouee(ordres) -> list[str]:
     compris : elle évite les pertes tombées pendant la pause et coûte le
     gain qui la lève. Le solde des deux dit si elle vaut quelque chose ici.
 
-    ⚠ Approximation : en pause, la course suit à blanc TOUS les signaux, et
-    pas seulement les ordres qu'elle aurait joués un par un.
+    Non appliquée, la course joue ces ordres : le rejeu dit ce qu'ils ont
+    rapporté ou coûté. ⚠ En direct, elle suivrait à blanc TOUS les signaux,
+    pas seulement les ordres joués un par un. ⚠ Elle était appliquée du
+    08/12 au 09/12 : si elle s'est déclenchée, le premier ordre de la
+    reprise est compté à tort comme écarté.
+
+    Appliquée, elle écarte ces ordres pour de bon : le journal ne les
+    contient plus, le rejeu n'a plus de sens, et ce sont les compteurs à
+    blanc de /etat qui la jugent.
     """
-    seuil = PERTES_AVANT_PAUSE or 2
+    if PERTES_AVANT_PAUSE is not None:
+        return [f"La pause après {PERTES_AVANT_PAUSE} pertes est appliquée : "
+                f"les compteurs à blanc de /etat disent ce qu'elle évite"]
+    seuil = PAUSE_ETUDIEE_APRES
     pertes, en_pause = 0, False
     evitees = manques = 0
     effet = 0.0
@@ -3835,7 +3856,8 @@ def _lignes_pause_rejouee(ordres) -> list[str]:
             continue
         pertes = pertes + 1 if perdu else 0
         en_pause = pertes >= seuil
-    entete = f"La pause après {seuil} pertes, rejouée sur ces ordres : "
+    entete = (f"La pause après {seuil} pertes (en étude, pas appliquée), "
+              f"rejouée sur ces ordres : ")
     if evitees + manques == 0:
         return [entete + "jamais déclenchée"]
     return [entete + f"{evitees} perte(s) évitée(s), {manques} gain(s) "
