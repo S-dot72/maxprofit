@@ -1024,6 +1024,10 @@ class CoursePlanDemo:
         #: Le bail de la course (`hosting/bail.py`), posé par le service : sans
         #: lui, aucun ordre ne part. `None` hors production (tests, outils).
         self.bail = None
+        #: La règle du recalage jouée en démo à côté (`live/recalage.py`),
+        #: posée par `_assembler`. Elle partage le courtier et ce fil, pas le
+        #: journal : ses ordres restent hors du plan.
+        self.recalage = None
         self._alerte_bail_ts = 0.0
         self._alerte_jumeaux_ts = 0.0
         #: Appelé quand un état doit être figé sans attendre la fin du tour.
@@ -2384,6 +2388,10 @@ class CoursePlanDemo:
         temps et l'exposition n'est plus celle qu'on a calculée.
         """
         self.rafraichir_le_solde()
+        if self.recalage is not None:
+            # Ici, entre deux pas : jamais pendant un ordre de la course, qui
+            # tient le courtier jusqu'à son dénouement. Ne lève jamais.
+            self.recalage.tour()
         self._purger_la_quarantaine()
         self._signaler_un_silence()
         with self._verrou_demandes:
@@ -3262,6 +3270,12 @@ class CoursePlanDemo:
             for p, v in sorted(self.etat.payouts_vus.items())) or "—"
 
     def resume(self) -> str:
+        texte = self._resume_course()
+        if self.recalage is not None:
+            texte += " | " + self.recalage.ligne()
+        return texte
+
+    def _resume_course(self) -> str:
         j = self.etat.journee
         e = self.etat
         if self.attente_confirmation:
@@ -4795,6 +4809,13 @@ def _assembler(courtier, lecteur, ecriture, journal, plan, paires, campagne,
         sauver_etat(ecriture, campagne, course.etat, jour_utc())
 
     course._sauver = sauver
+    from maxprofit.execution.journal import JournalExecution
+    from maxprofit.live.recalage import CAMPAGNE, RecalageDemo, recalage_actif
+    if recalage_actif():
+        course.recalage = RecalageDemo(
+            courtier, JournalExecution(ecriture, campagne=CAMPAGNE),
+            course._prevenir, lecteur=lecteur,
+            suivre=course._suivre_au_mieux, bail=lambda: course.bail)
     # L'échelle de la session restaurée d'abord, sur le réglage de la
     # course : un pas rattrapé chez le broker doit tomber sur la bonne.
     if course.clore_une_session_trop_longue():

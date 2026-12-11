@@ -2796,3 +2796,27 @@ def test_au_dessus_du_minimum_l_echelle_n_est_pas_touchee(course):
     gain = c.etat.plan.gain_par_session_pct / 100 * c.etat.solde
     assert c._echelle().gain_vise == pytest.approx(gain)
     assert alertes == []
+
+
+def test_la_course_fait_tourner_le_recalage_demo_et_l_affiche(tmp_path):
+    """Le recalage démo tourne à chaque passage de la course, entre deux pas,
+    et sa ligne s'ajoute à /etat — quel que soit l'état de la course."""
+    class RecalageCompteur:
+        tours = 0
+
+        def tour(self):
+            self.tours += 1
+
+        def ligne(self):
+            return "Recalage démo (1 $, 4 h, lun-mar) : 0 ordre(s)"
+
+    journal = JournalExecution(tmp_path / "e.db", campagne="t")
+    c = CoursePlanDemo(LecteurFactice(), CourtierFactice(["win"]), journal,
+                       _plan(sessions=10), PAIRES_TEST)
+    assert c.recalage is None and "Recalage" not in c.resume()
+    c.recalage = RecalageCompteur()
+    c.tour()
+    c.tour()
+    assert c.recalage.tours == 2
+    assert c.resume().endswith("| Recalage démo (1 $, 4 h, lun-mar) : 0 ordre(s)")
+    journal.close()
