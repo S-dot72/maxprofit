@@ -271,3 +271,18 @@ Demandé le 05/12 au soir :
   l'utilisateur : leur perte est déjà établie sur nos propres ordres.
 - **Dans `/etat`**, le compteur de la règle dit désormais « repéré(s) »,
   puisque ses signaux ne sont plus écartés.
+
+### Avenant du 07/12 : regard de F1 repoussé au 24/12
+
+Demandé par l'utilisateur le 07/12, avant tout regard sur les taux :
+
+> « prolonge le 12/12 pour le 24/12 de même pour F1 »
+
+- **Le regard de F1 (bougie d'entrée moyenne) est le 24/12 00:00 UTC**, quel
+  que soit le nombre d'ordres marqués (`REGARD_FIXE_UTC`). Au rythme du 07/12
+  (environ 7 ordres marqués par jour), les 100 ordres seraient venus vers le
+  19/12.
+- **Les autres filtres marqués** gardent leur regard : 100 ordres marqués ou
+  le 31/12.
+- **Au 07/12**, F1 comptait 20 ordres marqués sur 68 mesurés ; aucun taux
+  n'avait été regardé.
