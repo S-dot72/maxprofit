@@ -57,126 +57,26 @@ entre elles depuis la rotation) et le fichier public de la BCE.
 from __future__ import annotations
 
 import argparse
-import bisect
 import calendar
-import csv
-import io
-import math
 import os
 import sys
 import time
-import urllib.request
-import zipfile
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from maxprofit.core.config import charger_env_local                # noqa: E402
-from maxprofit.core.payout import au_plafond                       # noqa: E402
+# La règle vit dans le paquet, où la course la joue en démo : un seul texte.
+from maxprofit.live.recalage import (                              # noqa: E402,F401
+    AGE_MAX_J, AGE_MIN_J, DECLAREE_LE, DEVISES_BCE, ECART_MIN_PCT,
+    ECHEANCE_SEC, JOURS_UTC, MARGE_SAUT_SEC, UNIVERS, URL_BCE, age_jours,
+    cours_bce, eligible, est_dans_l_univers, etat_a, fermetures, lire_bce,
+    payout_a, prix_a, sens)
 
-DECLAREE_LE = "2026-12-06"
 DEBUT_JUGEMENT = calendar.timegm((2026, 12, 7, 0, 0, 0))
-JOURS_UTC = (0, 1)                      # lundi, mardi
-AGE_MIN_J, AGE_MAX_J = 10.0, 14.0
-ECART_MIN_PCT = 1.0
-ECHEANCE_SEC = 4 * 3600
 N_JUGEMENT, GAINS_REUSSITE = 200, 116
-#: Le saut tombe 11 à 18 min après le début de la fermeture : une fermeture qui
-#: commence dans les 20 dernières minutes ne compte pas comme « dans la fenêtre ».
-MARGE_SAUT_SEC = 20 * 60
-DEVISES_BCE = frozenset(
-    "EUR USD JPY BGN CZK DKK GBP HUF PLN RON SEK CHF ISK NOK TRY AUD BRL CAD "
-    "CNY HKD IDR ILS INR KRW MXN MYR NZD PHP SGD THB ZAR".split())
-URL_BCE = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"
-UNIVERS = frozenset(p + "_otc" for p in (
-    "AUDCAD AUDCHF AUDNZD AUDUSD CADCHF CADJPY CHFJPY EURCHF EURGBP EURJPY "
-    "EURNZD EURUSD GBPAUD GBPJPY GBPUSD NZDJPY NZDUSD USDCAD USDCHF USDJPY"
-).split())
 
-
-# --- la règle (fonctions pures) ------------------------------------------
-
-def est_dans_l_univers(paire: str) -> bool:
-    return paire in UNIVERS
-
-
-def fermetures(points: dict[int, bool]) -> list[tuple[int, int | None]]:
-    """Les fermetures (début, fin ou None si en cours) à partir des relevés
-    de payouts, stockés en points de changement `ts -> ouvert`."""
-    sortie, debut = [], None
-    for t in sorted(points):
-        if not points[t] and debut is None:
-            debut = t
-        elif points[t] and debut is not None:
-            sortie.append((debut, t))
-            debut = None
-    if debut is not None:
-        sortie.append((debut, None))
-    return sortie
-
-
-def etat_a(ferm: list[tuple[int, int | None]], t: int):
-    """(début de la dernière fermeture commencée avant t ou None, fermé à t ?)"""
-    derniere = None
-    for a, b in ferm:
-        if a <= t:
-            derniere = (a, b)
-    if derniere is None:
-        return None, False
-    a, b = derniere
-    return a, b is None or t < b
-
-
-def cours_bce(fixes: dict[str, dict[str, float]], paire: str, t: int):
-    """Le cours BCE de la paire connu à t : le fix du jour de t - 14 h ou,
-    à défaut, le dernier publié avant. None si une devise manque."""
-    jour = time.strftime("%Y-%m-%d", time.gmtime(t - 14 * 3600))
-    dates = [d for d in fixes if d <= jour]
-    if not dates:
-        return None
-    x = dict(fixes[max(dates)], EUR=1.0)
-    a, b = paire[:3], paire[3:6]
-    return x[b] / x[a] if a in x and b in x else None
-
-
-def eligible(t: int, age_j: float | None, ferme: bool,
-             ecart_pct: float | None, payout_flux: int | None) -> bool:
-    return (time.gmtime(t).tm_wday in JOURS_UTC and not ferme
-            and age_j is not None and AGE_MIN_J <= age_j < AGE_MAX_J
-            and ecart_pct is not None and abs(ecart_pct) >= ECART_MIN_PCT
-            and payout_flux is not None and au_plafond(payout_flux))
-
-
-def payout_a(serie: dict[int, int], t: int, cles: list[int] | None = None):
-    """Le payout du flux en vigueur à t (relevés en points de changement)."""
-    cles = cles if cles is not None else sorted(serie)
-    i = bisect.bisect_right(cles, t) - 1
-    return serie[cles[i]] if i >= 0 else None
-
-
-def sens(ecart_pct: float) -> str:
-    return "PUT" if ecart_pct > 0 else "CALL"
-
-
-def prix_a(serie: dict[int, float], t: int, tol: int = 900):
-    """Clôture de la première bougie M1 qui commence dans [t, t + tol)."""
-    for u in range((t // 60) * 60, t + tol, 60):
-        if u in serie:
-            return serie[u]
-    return None
-
-
-def age_jours(debut_derniere: int | None, couvert_depuis: int | None,
-              t: int) -> float | None:
-    """Jours depuis la dernière fermeture. Sans fermeture connue, l'âge n'est
-    sûr que si l'historique couvre au moins AGE_MAX_J : il vaut alors « plus
-    de 14 jours »."""
-    if debut_derniere is not None:
-        return (t - debut_derniere) / 86400
-    if couvert_depuis is not None and t - couvert_depuis >= AGE_MAX_J * 86400:
-        return math.inf
-    return None
 
 
 def paris(t0: int, t1: int, points, prix, fixes, payouts) -> list[dict]:
@@ -213,22 +113,6 @@ def paris(t0: int, t1: int, points, prix, fixes, payouts) -> list[dict]:
 
 
 # --- lectures --------------------------------------------------------------
-
-def lire_bce(depuis: int) -> dict[str, dict[str, float]]:
-    req = urllib.request.Request(URL_BCE, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        brut = r.read()
-    with zipfile.ZipFile(io.BytesIO(brut)) as z:
-        texte = z.read("eurofxref-hist.csv").decode("utf-8")
-    seuil = time.strftime("%Y-%m-%d", time.gmtime(depuis - 30 * 86400))
-    fixes = {}
-    for ligne in csv.DictReader(io.StringIO(texte)):
-        if ligne["Date"] >= seuil:
-            fixes[ligne["Date"]] = {
-                k.strip(): float(v) for k, v in ligne.items()
-                if k and k.strip() in DEVISES_BCE and v not in ("N/A", "")}
-    return fixes
-
 
 def lire_bases(depuis_payouts: int, depuis_prix: int):
     """Relevés de payouts et bougies M1 des paires forex BCE, fusionnés sur
