@@ -162,9 +162,14 @@ class Pilote:
             return ("⛔ <b>Compte réel pas encore branché.</b> Le réglage est "
                     "enregistré, mais la course ne trade pour l'instant "
                     "qu'en démo : /compte demo pour lancer en démo.")
+        # Comparé au réglage LANCÉ, pas à l'enregistré : /capital ou /risque
+        # en cours de course modifient l'enregistré, et c'est précisément ce
+        # changement que /demarrer doit appliquer. Un lancement antérieur à ce
+        # repère ne connaît que son capital.
+        lancee = enregistree.signature_lancee or signature(
+            replace(enregistree, capital=enregistree.capital_lance))
         if enregistree.lancee and sup.tourne() and \
-                signature(cfg) == signature(enregistree) and \
-                cfg.capital == enregistree.capital:
+                signature(enregistree) == lancee:
             return "▶️ Déjà lancé avec ce réglage.\n\n" + self._apercu(cfg)
         if cfg.mode == "plan" and cfg.niveau_de_risque() == "élevé" \
                 and argument != "confirmer":
@@ -179,6 +184,7 @@ class Pilote:
         maintenant = int(time.time())
         cfg = replace(
             cfg, lancee=True, lancee_ts=maintenant, capital_lance=cfg.capital,
+            signature_lancee=signature(cfg),
             campagne=(f"{cfg.mode}-"
                       f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime(maintenant))}"),
             campagnes_precedentes=precedentes)
@@ -220,7 +226,10 @@ class Pilote:
             return (f"✅ Aucun écart : plan {etat.solde:.2f} $, broker "
                     f"{etat.solde_broker:.2f} $.")
         nouveau = round(etat.plan.capital_initial + ecart, 2)
-        self._sauver(replace(cfg, capital=nouveau, capital_lance=nouveau))
+        recalee = replace(cfg, capital=nouveau, capital_lance=nouveau)
+        # Le capital recalé est celui de la course qui tourne : le réglage
+        # lancé le suit, sinon le /demarrer suivant croirait à un changement.
+        self._sauver(replace(recalee, signature_lancee=signature(recalee)))
         with course._verrou_demandes:
             course.demande_recalage = ecart
         return (f"🔁 <b>Recalage demandé</b> : {ecart:+.2f} $ sur le capital de "

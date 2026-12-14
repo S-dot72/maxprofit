@@ -519,3 +519,38 @@ def test_recaler_est_une_commande_de_pilotage_reservee():
     assert "recaler" in PILOTAGE and "recaler" not in LECTURE
     assert "recaler" in COMMANDES_DE_PILOTAGE
     assert "recaler" in {nom for nom, _ in COMMANDES}
+
+
+def test_un_capital_change_en_cours_de_course_est_applique_par_demarrer(pilote):
+    """14/12 : « quand je change le montant du capital de la course en cours,
+    il ne l'accepte pas ». /capital enregistrait, /demarrer répondait « Déjà
+    lancé » : il comparait le réglage enregistré à lui-même."""
+    assert "Lancé" in pilote("demarrer")
+    assert pilote.sup.relances == 1
+    assert "/demarrer pour appliquer" in pilote("capital", "500")
+    reponse = pilote("demarrer")
+    assert "Lancé" in reponse and "Déjà lancé" not in reponse
+    assert pilote.sup.relances == 2
+    cfg = pilote.charger()
+    assert cfg.capital == cfg.capital_lance == 500
+    assert "Déjà lancé" in pilote("demarrer"), "sans changement, rien ne bouge"
+    assert pilote.sup.relances == 2
+
+
+def test_un_autre_reglage_change_en_cours_est_applique_aussi(pilote):
+    pilote("demarrer")
+    pilote("sessions", "4")
+    assert "Lancé" in pilote("demarrer")
+    assert pilote.charger().sessions_par_jour == 4
+    assert pilote.sup.relances == 2
+
+
+def test_un_lancement_ancien_sans_repere_detecte_le_capital(pilote):
+    """Une configuration lancée avant le repère ne connaît que son capital."""
+    from dataclasses import replace
+    pilote("demarrer")
+    cfg = replace(pilote.charger(), signature_lancee="")
+    pilote._sauver(cfg)
+    assert "Déjà lancé" in pilote("demarrer")
+    pilote("capital", "750")
+    assert "Lancé" in pilote("demarrer")
