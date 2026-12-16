@@ -89,6 +89,11 @@ class Configuration:
     #: Le capital du dernier lancement : s'il n'a pas été retouché, une
     #: relance en cours de plan repart du solde atteint, pas de ce chiffre.
     capital_lance: float = 0.0
+    #: Le réglage tel qu'il a été LANCÉ (`pilotage.signature`). Sans lui,
+    #: `/demarrer` comparait le réglage enregistré — déjà modifié par
+    #: /capital — à lui-même, et répondait « Déjà lancé » : un changement fait
+    #: en cours de course n'était jamais appliqué (14/12).
+    signature_lancee: str = ""
     #: Les campagnes jouées avant celle-ci, relues pour les taux par paire.
     campagnes_precedentes: list = field(default_factory=list)
 
