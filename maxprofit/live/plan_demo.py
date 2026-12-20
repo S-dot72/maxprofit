@@ -332,6 +332,35 @@ RENFORT_APRES_PERTES: int | None = None
 #: Le seuil du renfort que /bilan étudie tant qu'il n'est pas appliqué.
 RENFORT_ETUDIE_APRES = 2
 MARQUES_EPROUVEES: tuple[str, ...] = ("marque_contre_heure", "marque_lecon")
+
+#: LE MODE STRICT, décidé par l'utilisateur le 20/12 : « une fois deux pertes
+#: accumulées on doit passer en mode strict, éviter tous les signaux dans
+#: lesquels on perd le plus souvent, une fois les résultats du 24 tombés pour
+#: les filtres ».
+#:
+#: À partir de `MODE_STRICT_DEPUIS_UTC` (24/12 00:00 UTC), après
+#: `MODE_STRICT_APRES_PERTES` pertes réelles d'affilée, l'ordre suivant ne part
+#: que sur un signal qui ne porte AUCUNE des marques « où l'on perd le plus
+#: souvent ». Règle fixée AVANT de voir les taux (aveugle du 24/12) : une
+#: marque en est si ses ordres marqués gagnent MOINS souvent que ses ordres
+#: non marqués, sur au moins `MODE_STRICT_MIN_ORDRES` de chaque côté, sur les
+#: ordres réels de la période de marquage (campagne en cours et précédentes).
+#: Recalculé chaque heure : les verdicts du 31/12 s'y ajoutent d'eux-mêmes.
+#:
+#: Un signal écarté n'est pas rejoué : la course attend le suivant. Le mode
+#: strict ne change pas la chance du signal suivant si aucune marque ne
+#: discrimine vraiment ; il trie ceux qui perdent le plus selon NOS ordres.
+MODE_STRICT_APRES_PERTES = 2
+MODE_STRICT_DEPUIS_UTC = 1798070400
+MODE_STRICT_MIN_ORDRES = 30
+
+
+def mode_strict_actif(maintenant: float | None = None) -> bool:
+    """`MODE_STRICT=0` le coupe sans commit ; sinon, en vigueur dès le 24/12."""
+    import os
+    if os.environ.get("MODE_STRICT", "1").strip() == "0":
+        return False
+    return (time.time() if maintenant is None else maintenant)         >= MODE_STRICT_DEPUIS_UTC
 #: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
 #: (trou de collecte).
 DELAI_MAX_BLANC_SEC = 900
@@ -1107,6 +1136,8 @@ class CoursePlanDemo:
         #: Le renfort après deux pertes est-il en vigueur ? Tenu par le fil
         #: de la course, lu par /etat (qui ne touche pas au journal).
         self._renfort_actif = False
+        #: (instant, marques) du mode strict, recalculées au plus chaque heure.
+        self._marques_strictes: tuple[float, tuple[str, ...]] | None = None
         #: Pourquoi aucun ordre ne part en ce moment, s'il y a une raison.
         self.attente_confirmation: str | None = None
         #: Le dernier ordre pour lequel un silence a déjà été signalé.
@@ -2440,7 +2471,7 @@ class CoursePlanDemo:
     def _pertes_daffilee(self) -> int:
         """Les pertes réelles d'affilée depuis le dernier gain, réel ou à
         blanc. Une égalité ne compte pas. Lu pour la pause et le renfort."""
-        seuils = [s for s in (PERTES_AVANT_PAUSE, RENFORT_APRES_PERTES) if s]
+        seuils = [s for s in (PERTES_AVANT_PAUSE, self._seuil_renfort()) if s]
         if not seuils:
             return 0
         try:
@@ -2479,27 +2510,73 @@ class CoursePlanDemo:
         self._pause_verifiee_ts = maintenant
         self._pause_active = (PERTES_AVANT_PAUSE is not None
                               and n >= PERTES_AVANT_PAUSE)
-        self._renfort_actif = (RENFORT_APRES_PERTES is not None
-                               and n >= RENFORT_APRES_PERTES)
+        seuil = self._seuil_renfort()
+        self._renfort_actif = seuil is not None and n >= seuil
+
+    def _seuil_renfort(self) -> int | None:
+        """Pertes d'affilée qui déclenchent le tri : le renfort s'il est
+        appliqué, sinon le mode strict à partir du 24/12."""
+        if RENFORT_APRES_PERTES is not None:
+            return RENFORT_APRES_PERTES
+        if mode_strict_actif():
+            return MODE_STRICT_APRES_PERTES
+        return None
+
+    def _marques_du_renfort(self) -> tuple[str, ...]:
+        """Les marques qu'un signal ne doit pas porter sous le tri."""
+        if RENFORT_APRES_PERTES is not None:
+            return tuple(m.removeprefix("marque_") for m in MARQUES_EPROUVEES)
+        return self.marques_du_mode_strict()
+
+    def marques_du_mode_strict(self) -> tuple[str, ...]:
+        """Les marques « où l'on perd le plus souvent » sur nos ordres réels
+        (voir `MODE_STRICT_DEPUIS_UTC`). Au plus un calcul par heure."""
+        maintenant = time.time()
+        if self._marques_strictes is not None and \
+                maintenant - self._marques_strictes[0] < 3600:
+            return self._marques_strictes[1]
+        try:
+            ordres = [e for e in self.journal.toutes(
+                          tuple(self.campagnes_precedentes))
+                      if e.accepte and e.resultat in ("win", "loose")
+                      and _contexte_de(e).get("marquage")]
+        except Exception as erreur:              # noqa: BLE001
+            log.warning("Mode strict : journal illisible (%s)", erreur)
+            return self._marques_strictes[1] if self._marques_strictes else ()
+        choisies = []
+        for cle, _ in MARQUES:
+            lus = [(e, marque(cle, _contexte_de(e))) for e in ordres]
+            marques = [e for e, m in lus if m]
+            autres = [e for e, m in lus if m is False]
+            if len(marques) < MODE_STRICT_MIN_ORDRES or \
+                    len(autres) < MODE_STRICT_MIN_ORDRES:
+                continue
+            taux = lambda l: sum(e.resultat == "win" for e in l) / len(l)
+            if taux(marques) < taux(autres):
+                choisies.append(cle)
+        self._marques_strictes = (maintenant, tuple(choisies))
+        return self._marques_strictes[1]
 
     def _renforcer_apres_pertes(self, retenus: list) -> list:
-        """Après `RENFORT_APRES_PERTES` pertes d'affilée, ne garde que les
-        signaux que les filtres éprouvés laissent passer (voir la
-        constante), et étiquette `renfort` ceux qu'elle garde."""
-        if RENFORT_APRES_PERTES is None or not retenus:
+        """Après assez de pertes d'affilée (renfort, ou mode strict dès le
+        24/12), ne garde que les signaux qui ne portent aucune des marques
+        du tri, et étiquette `renfort` ceux qu'elle garde."""
+        seuil = self._seuil_renfort()
+        if seuil is None or not retenus:
             return retenus
-        self._renfort_actif = self._pertes_daffilee() >= RENFORT_APRES_PERTES
+        self._renfort_actif = self._pertes_daffilee() >= seuil
         if not self._renfort_actif:
             return retenus
+        a_eviter = self._marques_du_renfort()
         gardes = []
         for retenu in retenus:
             signal, ctx = retenu[0], retenu[1]
-            motifs = [m for m in MARQUES_EPROUVEES if ctx.get(m)]
+            motifs = [m for m in a_eviter if marque(m, ctx)]
             if motifs:
                 self.etat.noter("renfort")
                 log.info("%s %s non joué : %d pertes d'affilée, et il est "
                          "marqué %s.", signal.pair, signal.direction.name,
-                         RENFORT_APRES_PERTES, ", ".join(motifs))
+                         seuil, ", ".join(motifs))
                 continue
             ctx["renfort"] = 1.0
             gardes.append(retenu)
@@ -2601,12 +2678,20 @@ class CoursePlanDemo:
                                        "pas {}"))
 
     def _ligne_renfort(self) -> str:
-        """Pour /etat : le renfort en vigueur, lu sans toucher au journal."""
-        if RENFORT_APRES_PERTES is None or not self._renfort_actif:
+        """Pour /etat : le tri en vigueur, lu sans toucher au journal."""
+        seuil = self._seuil_renfort()
+        if seuil is None or not self._renfort_actif:
             return ""
-        return (f"  🛡 renfort après {RENFORT_APRES_PERTES} pertes "
-                f"d'affilée : le prochain ordre ne part ni contre l'heure en "
-                f"cours ni contre une leçon")
+        if RENFORT_APRES_PERTES is not None:
+            return (f"  🛡 renfort après {seuil} pertes d'affilée : le "
+                    f"prochain ordre ne part ni contre l'heure en cours ni "
+                    f"contre une leçon")
+        marques = (self._marques_strictes or (0, ()))[1]
+        noms = dict(MARQUES)
+        return (f"  🛡 mode strict après {seuil} pertes d'affilée : le "
+                f"prochain ordre évite "
+                + (", ".join(noms.get(m, m) for m in marques)
+                   if marques else "aucune marque (pas encore assez d'ordres)"))
 
     def _signaler_un_silence(self) -> None:
         """Prévient UNE fois quand aucun ordre n'est parti depuis
@@ -4284,6 +4369,19 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
                           f"{x.profit or 0:+.2f} $")
     else:
         lignes.append("Aucun ordre soldé dans cette campagne.")
+    if mode_strict_actif(maintenant) and RENFORT_APRES_PERTES is None:
+        try:
+            marques = course.marques_du_mode_strict()
+        except Exception:                        # noqa: BLE001
+            marques = ()
+        noms = dict(MARQUES)
+        lignes.append(
+            f"🛡 Mode strict après {MODE_STRICT_APRES_PERTES} pertes "
+            f"d'affilée : évite "
+            + (", ".join(noms.get(m, m) for m in marques) if marques
+               else "aucune marque pour l'instant (moins de "
+                    f"{MODE_STRICT_MIN_ORDRES} ordres, ou aucune ne perd plus)")
+            + (" — EN VIGUEUR" if course._renfort_actif else ""))
     if course.recalage is not None:
         lignes.append(course.recalage.ligne())
     return "\n".join(lignes)
