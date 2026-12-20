@@ -4220,6 +4220,72 @@ def texte_du_bilan(executions, maintenant_sec: int,
     return "\n".join(lignes)
 
 
+def texte_du_plan(course, maintenant: int | None = None) -> str:
+    """`/plan` : le plan et ses ordres, rien d'autre. Demandé le 20/12 :
+    « /etat affiche beaucoup trop de choses »."""
+    if course is None:
+        return ("🎯 <b>Plan</b> : course indisponible (pas lancée, ou en "
+                "reprise). /etat dit pourquoi.")
+    maintenant = int(time.time() if maintenant is None else maintenant)
+    e, plan = course.etat, course.etat.plan
+    j = e.journee
+    var = 100 * (e.solde / plan.capital_initial - 1) if plan.capital_initial else 0
+    lignes = [f"🎯 <b>Plan</b> — campagne {course.journal.campagne}",
+              f"Jour <b>{e.jour}/{plan.jours}</b> · solde <b>{e.solde:.2f} $</b> "
+              f"(départ {plan.capital_initial:.2f} $, {var:+.1f} %)"]
+    if j is not None:
+        lignes.append(
+            f"Aujourd'hui : sessions "
+            f"{_sessions_du_jour(j, plan.sessions_par_jour)} · journée "
+            f"{j.resultat_pct:+.2f} %"
+            + (f" · cible {j.cible:.2f} $ (manque {j.manque:.2f} $)"
+               if j.cible is not None else ""))
+    if plan.objectif_journalier_pct is not None:
+        lignes.append(f"Fin du plan visée : {course.capital_vise():.2f} $")
+    s = e.session
+    if e.trade_en_cours is not None:
+        paire, sens, mise, expire = e.trade_en_cours
+        lignes.append(f"⏳ Ordre en cours : {paire} {sens.upper()} {mise:.2f} $, "
+                      f"dénouement dans {max(0, expire - maintenant)} s")
+    if s is not None:
+        lignes.append(f"Session en cours : pas {s.pas_joues + 1}/"
+                      f"{s.echelle.pas_max}, prochaine mise "
+                      f"{s.mise_courante():.2f} $")
+    else:
+        lignes.append(f"Aucune session en cours · martingale à "
+                      f"{course.pas_max} pas")
+    try:
+        ordres = [x for x in course.journal.toutes()
+                  if x.accepte and x.resultat in ("win", "loose", "draw")]
+    except Exception as erreur:                  # noqa: BLE001
+        ordres = []
+        lignes.append(f"⚠ journal illisible ({erreur})")
+    if ordres:
+        g = sum(x.resultat == "win" for x in ordres)
+        serie = pire = 0
+        for x in ordres:
+            serie = serie + 1 if x.resultat == "loose" else 0
+            pire = max(pire, serie)
+        lignes.append(
+            f"Ordres de la campagne : {g}/{len(ordres)} gagnés "
+            f"({100 * g / len(ordres):.0f} %) · profit "
+            f"{sum(x.profit or 0 for x in ordres):+.2f} $ · pertes "
+            f"d'affilée : {serie} en cours, {pire} au plus")
+        lignes.append("Derniers ordres :")
+        for x in ordres[-8:][::-1]:
+            heure = time.strftime("%d/%m %H:%M",
+                                  time.gmtime((x.clic_ts_ms or 0) / 1000))
+            icone = {"win": "✅", "loose": "❌"}.get(x.resultat, "➖")
+            lignes.append(f"  {icone} {heure} {x.pair.replace('_otc', '')} "
+                          f"{x.sens.upper()} {x.mise:.2f} $ → "
+                          f"{x.profit or 0:+.2f} $")
+    else:
+        lignes.append("Aucun ordre soldé dans cette campagne.")
+    if course.recalage is not None:
+        lignes.append(course.recalage.ligne())
+    return "\n".join(lignes)
+
+
 def bilan(course, ouvrir=None) -> str:
     """`/bilan` : les ordres réels du journal, sur SA propre connexion."""
     if course is None:
