@@ -401,3 +401,98 @@ def test_lecons_donne_le_taux_de_chaque_PAIRE_sur_le_rejeu():
     assert "⚠" in ligne, ligne
     assert "⚠" not in next(l for l in texte.splitlines() if "EURUSD :" in l)
     assert Apprentissage.from_dict(a.to_dict()).par_paire == a.par_paire
+
+
+# --- la pénétration dans la zone (20/12) ------------------------------------
+
+def _plate(n, prix=1.1010):
+    return [Candle(pair="EURUSD_otc", tf_sec=60, ts_sec=T0 + 60 * i,
+                   open=prix, high=prix + 0.0001, low=prix - 0.0001,
+                   close=prix, tick_count=10, complete=True)
+            for i in range(n)]
+
+
+def _avec(bougies, k, o, h, l, c):
+    b = bougies[k]
+    bougies[k] = Candle(pair=b.pair, tf_sec=60, ts_sec=b.ts_sec, open=o,
+                        high=h, low=l, close=c, tick_count=10, complete=True)
+    return bougies
+
+
+def test_la_penetration_mesure_les_meches_puis_les_clotures():
+    """Support à 1.1000 : une mèche à 1.0997, une clôture restée à 1.1008.
+    La zone est traversée par la mèche, pas par la clôture : un rejet."""
+    bougies = _avec(_plate(300), -1, 1.1010, 1.1012, 1.0997, 1.1008)
+    amplitude = (59 * 0.0002 + 0.0015) / 60
+    ctx = contexte(bougies, True, {"niveau": 1.1000})
+    assert ctx["penetration_meche"] == pytest.approx(0.0003 / amplitude,
+                                                     abs=1e-3)
+    assert ctx["penetration_cloture"] == pytest.approx(-0.0008 / amplitude,
+                                                       abs=1e-3)
+    # Une clôture passée sous le support, puis revenue : une réintégration.
+    bougies = _avec(bougies, -4, 1.1010, 1.1011, 1.0996, 1.0998)
+    ctx = contexte(bougies, True, {"niveau": 1.1000})
+    assert ctx["penetration_cloture"] > 0 and ctx["penetration_meche"] > 0
+    # Hors des 15 dernières bougies, elle ne compte plus.
+    loin = _avec(_plate(300), -16, 1.1010, 1.1011, 1.0990, 1.0995)
+    ctx = contexte(loin, True, {"niveau": 1.1000})
+    assert ctx["penetration_meche"] < 0 and ctx["penetration_cloture"] < 0
+
+
+def test_la_penetration_est_orientee_pour_une_resistance():
+    """Résistance à 1.1020, mèche à 1.1023 : traversée par le haut."""
+    bougies = _avec(_plate(300), -1, 1.1010, 1.1023, 1.1008, 1.1012)
+    ctx = contexte(bougies, False, {"niveau": 1.1020})
+    assert ctx["penetration_meche"] > 0 > ctx["penetration_cloture"]
+    assert "penetration_meche" not in contexte(bougies, False)
+
+
+def test_la_penetration_reste_en_observation_jamais_une_lecon():
+    """Une tranche de pénétration qui perd franchement, sur l'étalonnage
+    ET la validation, reste candidate : la leçon est une marque en étude
+    jusqu'à son regard. Les autres caractéristiques gardent leurs leçons."""
+    alea = random.Random(5)
+    exemples = []
+    for i in range(1500):
+        elan, pen = alea.uniform(-3, 3), alea.uniform(-3, 3)
+        perdant = elan < -1.8 or pen > 1.8
+        exemples.append(Exemple(
+            T0 + 60 * i, "EURUSD_otc",
+            {"elan_15m": elan, "penetration_meche": pen,
+             "heure_utc": float(i % 24)},
+            alea.random() < (0.30 if perdant else 0.60)))
+    a = apprendre(exemples)
+    assert any(r.tranche.caracteristique == "elan_15m" for r in a.regles)
+    assert all(r.tranche.caracteristique != "penetration_meche"
+               for r in a.regles)
+    assert any(r.tranche.caracteristique == "penetration_meche"
+               for r in a.candidates)
+    assert a.ecarte({"penetration_meche": 2.5}) is None
+    texte = a.resume()
+    assert "Pénétration dans la zone</b> (en observation, jamais appliquée" \
+        in texte
+    profond = next(l for l in texte.splitlines() if "le plus profond" in l)
+    assert "⚠" in profond, profond
+    assert "le moins profond" in texte
+
+
+def test_l_apprentissage_d_avant_la_penetration_est_refait_au_demarrage():
+    from maxprofit.apprentissage.lecons import StatTranche
+    from maxprofit.live.apprenti import _mesure_tout
+
+    def avec(*noms):
+        return SimpleNamespace(statistiques=tuple(
+            StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in noms))
+    assert not _mesure_tout(avec("elan_30m", "mouvement_heure"))
+    assert _mesure_tout(avec("elan_30m", "mouvement_heure",
+                             "penetration_meche"))
+
+
+def test_la_photo_de_l_ordre_montre_la_penetration():
+    from maxprofit.live.plan_demo import texte_du_contexte
+    s = Signal(pair="EURUSD_otc", direction=Direction.CALL,
+               decided_at_ms=T0 * 1000, expiry_sec=900)
+    texte = texte_du_contexte({"touches": 1.0, "penetration_meche": 1.354,
+                               "penetration_cloture": -3.61}, s)
+    assert "1 touche(s) · pénétration : mèches +1.4, clôtures -3.6 ampl." \
+        in texte
