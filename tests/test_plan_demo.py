@@ -2820,3 +2820,20 @@ def test_la_course_fait_tourner_le_recalage_demo_et_l_affiche(tmp_path):
     assert c.recalage.tours == 2
     assert c.resume().endswith("| Recalage démo (1 $, 4 h, lun-mar) : 0 ordre(s)")
     journal.close()
+
+
+def test_la_commande_plan_ne_montre_que_le_plan_et_ses_ordres(course):
+    """/plan (20/12) : « /etat affiche beaucoup trop de choses »."""
+    from maxprofit.hosting.telegram import COMMANDES
+    from maxprofit.live.plan_demo import texte_du_plan
+    assert "indisponible" in texte_du_plan(None)
+    assert "plan" in [n for n, _ in COMMANDES]
+    c = course(["loose", "win"])
+    c.tour(); c.tour()
+    texte = texte_du_plan(c)
+    assert texte.startswith("🎯 <b>Plan</b> — campagne test-")
+    assert "Jour <b>1/30</b>" in texte and "solde <b>" in texte
+    assert "Ordres de la campagne : 1/2 gagnés (50 %)" in texte
+    assert "pertes d'affilée : 0 en cours, 1 au plus" in texte
+    assert texte.count("EURUSD CALL") + texte.count("AUDCAD CALL") == 2
+    assert "Bougies" not in texte and "ticks" not in texte, "rien de la collecte"

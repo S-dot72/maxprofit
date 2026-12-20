@@ -255,7 +255,7 @@ alertes.
 
 #: Clavier affiché sous la zone de saisie. Des libellés, pas des commandes :
 #: on tape rarement « /etat » au téléphone.
-CLAVIER = [["📊 État", "📈 Paires"], ["🔑 Renouveler le jeton", "❓ Aide"]]
+CLAVIER = [["📊 État", "🎯 Plan"], ["📈 Paires", "❓ Aide"], ["🔑 Renouveler le jeton"]]
 
 #: Commandes déclarées à Telegram par `setMyCommands`. C'est ce qui fait
 #: apparaître le bouton ☰ Menu à gauche de la zone de saisie, et l'autocomplétion
@@ -267,6 +267,7 @@ COMMANDES = [
     # oblige à la deviner.
     ("start", "Demander l'accès"),
     ("etat", "État de la collecte"),
+    ("plan", "Résultats du plan seulement : solde, jour, sessions, derniers ordres"),
     ("configuration", "Le réglage du bot et sa projection à 30 jours"),
     ("configurer", "Régler le bot pas à pas"),
     ("mode", "plan ou trading (trading seul) (admin)"),
@@ -433,6 +434,8 @@ réseau, et de ne jamais devenir l'endroit où une règle métier se glisse.
         self._reprendre: Callable[[str], Awaitable[str]] | None = None
         self._lecons: Callable[[], Awaitable[str]] | None = None
         self._bilan: Callable[[], Awaitable[str]] | None = None
+        #: `/plan` : le plan et ses ordres, sans la collecte (20/12).
+        self._plan: Callable[[], Awaitable[str]] | None = None
         self._simulation: Callable[[], Awaitable[str]] | None = None
         self._classement: Callable[[str], Awaitable[str]] | None = None
         self._stockage: Callable[[], Awaitable[str]] | None = None
@@ -1437,6 +1440,11 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
             else:
                 await self.client.envoyer(chat, await self._simulation(),
                                           CLAVIER)
+        elif _commande(texte) == "plan" or texte.startswith("🎯"):
+            if self._plan is None:
+                await self.client.envoyer(chat, "Course indisponible.", CLAVIER)
+            else:
+                await self.client.envoyer(chat, await self._plan(), CLAVIER)
         elif texte.startswith("/bilan"):
             if self._bilan is None:
                 await self.client.envoyer(chat, "Course indisponible.", CLAVIER)

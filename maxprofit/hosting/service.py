@@ -506,6 +506,9 @@ async def _servir(args) -> int:
                 decision, getattr(_course.get("sup"), "_course", None))
             bot._lecons = lambda: asyncio.to_thread(
                 lecons, getattr(_course.get("sup"), "_course", None))
+            from maxprofit.live.plan_demo import texte_du_plan
+            bot._plan = lambda: asyncio.to_thread(
+                texte_du_plan, getattr(_course.get("sup"), "_course", None))
             bot._reprendre = lambda argument: asyncio.to_thread(
                 demander_reprise, getattr(_course.get("sup"), "_course", None),
                 argument)
