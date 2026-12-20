@@ -32,7 +32,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Mapping, Sequence
 
-from maxprofit.apprentissage.contexte import CARACTERISTIQUES, LIBELLES
+from maxprofit.apprentissage.contexte import (CARACTERISTIQUES,
+                                              EN_OBSERVATION, LIBELLES)
 
 #: Le seuil de rentabilité d'une option à 92 % : 1 / 1,92.
 SEUIL = 1 / 1.92
@@ -190,10 +191,12 @@ def taux_detectable(n_etalonnage: int) -> float | None:
 
 def _tiers(t: Tranche) -> str:
     c = t.caracteristique
+    bas, haut = (("le moins profond", "le plus profond")
+                 if c in EN_OBSERVATION else ("le plus contre", "le plus avec"))
     if t.bas is None:
-        return f"le plus contre (sous {_nombre(t.haut, c)})"
+        return f"{bas} (sous {_nombre(t.haut, c)})"
     if t.haut is None:
-        return f"le plus avec (≥ {_nombre(t.bas, c)})"
+        return f"{haut} (≥ {_nombre(t.bas, c)})"
     return f"entre les deux ({_nombre(t.bas, c)} à {_nombre(t.haut, c)})"
 
 
@@ -334,6 +337,12 @@ class Apprentissage:
             lignes.append("\n<b>Avec ou contre le mouvement</b> (négatif = "
                           "contre le trade ; ⚠ = perdant prouvé à 95 %)")
             lignes.append(tableau)
+        penetration = self.tableau(EN_OBSERVATION)
+        if penetration:
+            lignes.append("\n<b>Pénétration dans la zone</b> (en "
+                          "observation, jamais appliquée ; + = au-delà de "
+                          "la zone ; ⚠ = perdant prouvé à 95 %)")
+            lignes.append(penetration)
         if self.candidates:
             lignes.append(f"\nÀ surveiller, non confirmées "
                           f"({len(self.candidates)}) :")
@@ -536,7 +545,10 @@ def apprendre(exemples: Sequence[Exemple]) -> Apprentissage:
             sous_v = [e for e in validation if t.contient(e.contexte)]
             regle = Regle(t, len(sous), gains / len(sous), len(sous_v),
                           _taux(sous_v) if sous_v else float("nan"))
-            if len(sous_v) >= N_MIN_VALIDATION and \
+            # En observation : jamais une leçon active, au mieux candidate
+            # (voir `EN_OBSERVATION`).
+            if c not in EN_OBSERVATION and \
+                    len(sous_v) >= N_MIN_VALIDATION and \
                     regle.taux_validation < SEUIL:
                 confirmees.append(regle)
             else:

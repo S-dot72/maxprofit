@@ -72,11 +72,29 @@ LIBELLES: dict[str, str] = {
                       "zone",
     "touches": "touches de la zone",
     "entrees_deja_offertes": "entrées déjà offertes par la zone",
+    "penetration_meche": "profondeur des mèches au-delà de la zone sur les "
+                         "15 dernières bougies (+ = zone traversée)",
+    "penetration_cloture": "profondeur des clôtures au-delà de la zone sur "
+                           "les 15 dernières bougies (+ = clôture au-delà)",
 }
 
 #: Les caractéristiques apprises. `heure_utc` se découpe en tranches, les
 #: autres en quantiles.
 CARACTERISTIQUES: tuple[str, ...] = tuple(LIBELLES)
+
+#: Demandées le 20/12 (« Ajouter la pénétration ») : la profondeur de
+#: pénétration dans la zone, par les mèches et par les clôtures. Une mèche
+#: au-delà et des clôtures restées en deçà, c'est un rejet ; une clôture
+#: au-delà puis un retour, une réintégration.
+#:
+#: ⚠ EN OBSERVATION : mesurées sur chaque signal, rejouées, montrées par
+#: tiers dans /lecons et dans les autopsies, mais JAMAIS appliquées. Une
+#: tranche qui perdrait de façon établie reste CANDIDATE. La leçon est une
+#: marque en étude jusqu'à son regard (100 ordres marqués ou le 31/12) :
+#: une nouvelle leçon venue d'ici changerait ce qu'elle mesure en cours de
+#: route. À rendre éligibles après le regard, sur décision de l'utilisateur.
+EN_OBSERVATION: tuple[str, ...] = ("penetration_meche",
+                                   "penetration_cloture")
 
 #: Bougies sur lesquelles le contexte est mesuré, en rejeu comme en direct.
 FENETRE = 300
@@ -204,6 +222,19 @@ def contexte(bougies: Sequence[Candle], call: bool,
                 contact = k
                 break
         ctx["depuis_contact"] = float(contact)
+        # La profondeur de pénétration : jusqu'où le prix est passé au-delà
+        # de la zone (sous un support, au-dessus d'une résistance) sur les
+        # 15 dernières bougies, bougie de signal comprise. Positive : la zone
+        # a été traversée de tant d'amplitudes ; négative : le prix s'est
+        # arrêté avant. D'abord par les mèches, puis par les clôtures.
+        if call:
+            meches = niveau - min(c.low for c in quinze)
+            clotures = niveau - min(c.close for c in quinze)
+        else:
+            meches = max(c.high for c in quinze) - niveau
+            clotures = max(c.close for c in quinze) - niveau
+        ctx["penetration_meche"] = meches / amplitude
+        ctx["penetration_cloture"] = clotures / amplitude
     for nom in ("touches", "entrees_deja_offertes"):
         if nom in f:
             ctx[nom] = float(f[nom])

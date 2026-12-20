@@ -3480,6 +3480,9 @@ def texte_du_contexte(ctx: dict, signal) -> str:
                     f"offert(s) par la zone")
     if "touches" in ctx:
         zone.append(f"{ctx['touches']:.0f} touche(s)")
+    if "penetration_meche" in ctx and "penetration_cloture" in ctx:
+        zone.append(f"pénétration : mèches {ctx['penetration_meche']:+.1f}, "
+                    f"clôtures {ctx['penetration_cloture']:+.1f} ampl.")
     if (signal.features or {}).get("inversee") == 1.0:
         zone.append("niveau inversé")
     if "obstacle_inverse" in ctx:

@@ -460,7 +460,7 @@ def _mesure_tout(apprentissage) -> bool:
     """Faux si l'apprentissage date d'avant une caractéristique ajoutée
     depuis : il est alors refait au démarrage, pas dans vingt-quatre heures."""
     vues = {s.tranche.caracteristique for s in apprentissage.statistiques}
-    return {"elan_30m", "mouvement_heure"} <= vues
+    return {"elan_30m", "mouvement_heure", "penetration_meche"} <= vues
 
 
 def _annonce(ancien, nouveau) -> str:
