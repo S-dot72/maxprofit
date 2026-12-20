@@ -63,6 +63,7 @@ def _environnement_isole(monkeypatch):
     # assemblée et lit le fichier de la BCE le lundi et le mardi : éteint ici,
     # ses propres tests l'allument. Un test ne dépend ni du jour ni du réseau.
     monkeypatch.setenv("RECALAGE_DEMO", "0")
+    monkeypatch.setenv("MODE_STRICT", "0")
     yield
     os.environ.clear()
     os.environ.update(avant)
