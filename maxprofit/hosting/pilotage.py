@@ -153,6 +153,16 @@ class Pilote:
         sup = self._superviseur()
         if sup is None:
             return "⛔ La course n'est pas disponible sur ce service."
+        if argument == "reprendre":
+            # Relance VOLONTAIRE de la même campagne, après le garde-fou du
+            # plan périmé : rien ne change dans le réglage.
+            if not enregistree.lancee:
+                return ("⛔ Aucune campagne lancée à reprendre : "
+                        "/demarrer pour en lancer une.")
+            if sup.tourne():
+                return "▶️ La course tourne déjà.\n\n" + self._apercu(enregistree)
+            return (f"▶️ <b>Reprise</b> de la campagne {enregistree.campagne} "
+                    f"sur cette base. {sup.relancer()}")
         cfg = replace(enregistree,
                       capital=self._capital_de_relance(enregistree))
         erreur = cfg.erreur()
@@ -261,6 +271,44 @@ _EXEMPLES = {
     "pas": "/pas 3 (pas de martingale par session ; 1 = sans martingale)",
     "filtres": "/filtres qualite ou /filtres aucun",
 }
+
+
+#: Au-delà, l'état du plan trouvé dans la base n'est plus celui de la course
+#: qu'on jouait : elle ne repart pas seule.
+SEUIL_PLAN_PERIME_SEC = 6 * 3600
+
+
+def plan_perime(conn, cfg: Configuration, maintenant: int | None = None,
+                seuil_sec: int = SEUIL_PLAN_PERIME_SEC) -> str | None:
+    """Pourquoi le plan enregistré dans CETTE base ne doit pas repartir seul,
+    ou `None`.
+
+    ⚠ L'incident du 20/12. La base active (gentle-night) a épuisé son quota
+    Neon sans relève ; au redémarrage, la rotation a pris la base joignable la
+    plus à jour, summer-meadow, qui portait le plan d'OCTOBRE. La course l'a
+    relancé sans un mot : jour 1, ~54 $, au lieu du jour 6 à 186 $. En réel,
+    on aurait tradé un plan périmé sur un capital faux. Un état du plan resté
+    figé plus de six heures veut dire que la course jouait ailleurs, ou pas du
+    tout : un humain vérifie avant le moindre ordre.
+    """
+    maintenant = int(time.time() if maintenant is None else maintenant)
+    ligne = conn.execute(
+        "SELECT jour, solde, maj_ts_sec FROM plan_etat WHERE campagne = ?",
+        (cfg.campagne,)).fetchone()
+    if ligne is None:
+        if cfg.lancee_ts and maintenant - int(cfg.lancee_ts) > seuil_sec:
+            return (f"la base ne contient AUCUN état du plan {cfg.campagne}, "
+                    f"lancé le {_date(cfg.lancee_ts)}")
+        return None
+    jour, solde, maj = ligne
+    if maintenant - int(maj) <= seuil_sec:
+        return None
+    return (f"le plan {cfg.campagne} de cette base (jour {jour}, solde "
+            f"{float(solde):.2f} $) n'a pas bougé depuis le {_date(maj)}")
+
+
+def _date(ts) -> str:
+    return time.strftime("%d/%m %H:%M UTC", time.gmtime(int(ts)))
 
 
 def gouverne(cfg: Configuration | None) -> bool:

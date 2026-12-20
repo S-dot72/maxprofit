@@ -120,8 +120,31 @@ class Rotation:
     def _boucler(self) -> None:
         attente = PREMIERE_PASSE_SEC
         while not self._stop.wait(attente):
-            self.synchroniser_une_fois()
+            if not self.synchroniser_une_fois():
+                self._signaler_une_synchro_en_retard()
             attente = pool.SYNCHRO_SEC
+
+    #: Une relève non synchronisée depuis plus d'une heure est signalée, au
+    #: plus une fois toutes les six heures (20/12 : « il faut impérativement
+    #: une relève »).
+    RETARD_SYNCHRO_ALERTE_MIN = 60
+    RAPPEL_SYNCHRO_SEC = 6 * 3600
+
+    def _signaler_une_synchro_en_retard(self) -> None:
+        if self.releve is None:
+            return
+        age = self.age_synchro_min()
+        if age is not None and age < self.RETARD_SYNCHRO_ALERTE_MIN:
+            return
+        maintenant = self._horloge()
+        if maintenant - getattr(self, "_alerte_synchro_ts", float("-inf"))                 < self.RAPPEL_SYNCHRO_SEC:
+            return
+        self._alerte_synchro_ts = maintenant
+        self._alerter(
+            f"⚠️ <b>Relève {self.releve.hote} non synchronisée</b> "
+            + (f"depuis {age} min" if age is not None else "depuis le démarrage")
+            + (f" ({self.derniere_erreur})" if self.derniere_erreur else "")
+            + " : si la base active tombe, ces données manqueront.")
 
     def synchroniser_une_fois(self) -> bool:
         """Une passe active → relève. Ne lève jamais."""
