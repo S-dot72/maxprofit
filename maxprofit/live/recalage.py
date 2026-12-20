@@ -56,11 +56,17 @@ DEVISES_BCE = frozenset(
     "CNY HKD IDR ILS INR KRW MXN MYR NZD PHP SGD THB ZAR".split())
 URL_BCE = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"
 #: Les 20 paires dont les recalages ont été vérifiés sur le cours BCE (73 sauts
-#: sur 74 à ~0,2 % du fix). CHFNOK_otc, EURHUF_otc s'en écartent de +30 à +70 %.
+#: sur 74 à ~0,2 % du fix). Figé le 06/12 pour le jugement ; CHFNOK_otc et
+#: EURHUF_otc, vérifiées depuis, sont dans `EXTENSION`.
 UNIVERS = frozenset(p + "_otc" for p in (
     "AUDCAD AUDCHF AUDNZD AUDUSD CADCHF CADJPY CHFJPY EURCHF EURGBP EURJPY "
     "EURNZD EURUSD GBPAUD GBPJPY GBPUSD NZDJPY NZDUSD USDCAD USDCHF USDJPY"
 ).split())
+#: Paires dont l'ancrage BCE a été vérifié APRÈS la pré-inscription : jouées en
+#: démo, marquées « extension », jamais comptées dans le jugement de la règle.
+#: Vérifié le 14/12 sur leurs recalages : CHFNOK_otc +76,5 % → −3,9 % du cours
+#: BCE (07/12), EURHUF_otc +30,3 % → −0,6 % (08/12).
+EXTENSION = frozenset({"CHFNOK_otc", "EURHUF_otc"})
 
 
 def est_dans_l_univers(paire: str) -> bool:
@@ -285,7 +291,7 @@ class RecalageDemo:
                 dernier[ex.pair] = max(dernier.get(ex.pair, 0),
                                        ex.clic_ts_ms // 1000)
         points, payouts = self._lire_points(t - int((AGE_MAX_J + 6) * 86400))
-        for p in sorted(UNIVERS):
+        for p in sorted(UNIVERS | EXTENSION):
             if (p, heure) in self._tentees or \
                     t - dernier.get(p, 0) < ECHEANCE_SEC:
                 continue
@@ -308,7 +314,8 @@ class RecalageDemo:
                                       mise=MISE)
             ex.brut = {**(ex.brut or {}), "contexte": {
                 "regle": "recalage_retard", "ecart_bce_pct": round(ecart, 3),
-                "age_jours": round(age, 2), "payout_flux": pay}}
+                "age_jours": round(age, 2), "payout_flux": pay,
+                **({"extension": 1.0} if p in EXTENSION else {})}}
             self.journal.ecrire(ex)
             if ex.accepte:
                 ouverts += 1
@@ -326,7 +333,7 @@ class RecalageDemo:
     # ----------------------------------------------------------- lectures
 
     def _points_en_base(self, depuis: int):
-        noms = sorted(UNIVERS)
+        noms = sorted(UNIVERS | EXTENSION)
         lignes = self._lecteur.conn.execute(
             f"SELECT pair, ts_sec, payout_pct, is_open FROM payouts "
             f"WHERE ts_sec >= ? AND pair IN ({', '.join('?' * len(noms))})",

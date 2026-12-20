@@ -123,3 +123,22 @@ def test_interrupteur(monkeypatch):
     assert R.recalage_actif()
     monkeypatch.setenv("RECALAGE_DEMO", "0")
     assert not R.recalage_actif()
+
+
+def test_les_paires_d_extension_sont_jouees_et_marquees(tmp_path):
+    """CHFNOK_otc et EURHUF_otc, ancrage vérifié le 14/12 : jouées en démo,
+    marquées « extension », hors de l'univers figé du jugement."""
+    assert "CHFNOK_otc" in R.EXTENSION and "CHFNOK_otc" not in R.UNIVERS
+    debut = int(LUNDI - 12 * JOUR)
+    points = {"CHFNOK_otc": {LUNDI - 20 * JOUR: True, debut: False,
+                             debut + 3 * 3600: True}}
+    fixes = {"2026-12-11": {"CHF": 0.94, "NOK": 11.7}}
+    courtier = FauxCourtier()
+    journal = JournalExecution(tmp_path / "j.db", campagne=R.CAMPAGNE)
+    vrai = 11.7 / 0.94
+    rec = R.RecalageDemo(courtier, journal, lambda m: None,
+                         lire_points=lambda d: (points, {"CHFNOK_otc": {LUNDI - 20 * JOUR: 92}}),
+                         dernier_prix=lambda p, t: vrai * 1.30, lire_fixes=lambda t: fixes)
+    rec.tour(LUNDI + 300)
+    assert [(e.pair, e.sens) for e in courtier.places] == [("CHFNOK_otc", "put")]
+    assert journal.en_vol()[0].brut["contexte"]["extension"] == 1.0
