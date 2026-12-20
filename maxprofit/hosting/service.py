@@ -758,6 +758,17 @@ async def _servir(args) -> int:
                 log.warning("%s", message)
                 if bot is not None:
                     await bot.alerter(message)
+            elif reglage.lancee and rotation is not None                     and rotation.releve is None:
+                # 20/12 : « il faut impérativement une relève ». Sans elle,
+                # une base qui tombe emporte l'état du plan : pas d'ordre.
+                message = (
+                    "⏸ <b>Course NON relancée</b> : aucune base de relève. "
+                    "Si la base active tombe, l'état du plan sera perdu. "
+                    "Ajoutez une base vide sur Render (DATABASE_URL_&lt;NOM&gt;), "
+                    "ou /demarrer reprendre pour jouer quand même.")
+                log.warning("%s", message)
+                if bot is not None:
+                    await bot.alerter(message)
             elif reglage.lancee:
                 course.debut_ts_sec = None
                 course.demarrer()

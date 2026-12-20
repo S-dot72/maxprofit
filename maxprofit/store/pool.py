@@ -96,6 +96,13 @@ SERIES_FENETREES = frozenset({"candles", "payouts", "tick_paths",
 #: l'active au premier redémarrage, et la course repartirait sans son état.
 RETARD_BASCULE_SEC = 3600
 
+#: ⚠ Mais seulement si elle écrivait encore il y a peu. Le 20/12, la base
+#: active (gentle-night) a été bloquée par Neon sans relève : la règle ci-dessus
+#: a rendu la main à summer-meadow, PLEINE et vieille de plusieurs semaines,
+#: et la course y a repris le plan d'octobre. Une base pleine et périmée n'a
+#: rien à protéger : une base qui a de la place l'emporte.
+FRAICHEUR_PLEINE_SEC = 6 * 3600
+
 #: Petites tables recopiées entières, la plus récente l'emportant.
 PETITES = ("operateurs", "plan_etat", "reglages")
 
@@ -195,7 +202,8 @@ def est_quota(texte: str) -> bool:
 PLEINE_OCTETS = 950 * 1024 ** 2
 
 
-def choisir(etats: list[EtatBase], actuelle: str = ""):
+def choisir(etats: list[EtatBase], actuelle: str = "",
+            maintenant: float | None = None):
     """(active, relève). Chacune peut valoir `None`.
 
     Active : la joignable la plus à jour — c'est là que la production écrivait.
@@ -208,7 +216,9 @@ def choisir(etats: list[EtatBase], actuelle: str = ""):
     rang = lambda e: (e.derniere_ts if e.derniere_ts is not None else -1,
                       e.url == actuelle)
     pleines = [e for e in etats if e.raison.startswith("pleine")
-               and e.derniere_ts is not None]
+               and e.derniere_ts is not None
+               and (maintenant is None
+                    or e.derniere_ts >= maintenant - FRAICHEUR_PLEINE_SEC)]
     if pleines:
         # Une base pleine écrit encore jusqu'à la limite ; elle ne cède la
         # place qu'à une base à jour, et en attendant celle-ci la suit.
@@ -245,7 +255,8 @@ def choisir_au_demarrage(env=None, sonde=None) -> tuple[EtatBase | None,
         return None, None, []
     sonde = sonde or sonder
     etats = [sonde(nom, url) for nom, url in pool]
-    active, releve = choisir(etats, actuelle=env.get("DATABASE_URL", ""))
+    active, releve = choisir(etats, actuelle=env.get("DATABASE_URL", ""),
+                             maintenant=time.time())
     for e in etats:
         etat = (f"BLOQUÉE ({e.raison})" if e.raison.startswith("pleine") else
                 "BLOQUÉE (quota)" if e.quota_epuise else

@@ -417,15 +417,59 @@ def test_au_demarrage_la_neuve_suit_la_pleine_puis_prend_la_main():
     env = {"DATABASE_URL": U.format("pleine"),
            "DATABASE_URL_NEUVE": U.format("neuve")}
     neuve = {"ts": None}
+    # Une pleine qui écrivait il y a une minute : elle est à jour (20/12 :
+    # une pleine PÉRIMÉE, elle, ne garde plus la main).
+    import time as _time
+    t = int(_time.time()) - 60
 
     def sonde(nom, url):
         if "pleine" in url:
             return EtatBase(nom, url, False, quota_epuise=True,
-                            derniere_ts=100_000, raison="pleine (960 Mo)")
+                            derniere_ts=t, raison="pleine (960 Mo)")
         return EtatBase(nom, url, True, derniere_ts=neuve["ts"])
     choisir_au_demarrage(env, sonde)
     assert env["DATABASE_URL"] == U.format("pleine")
     assert env[ENV_RELEVE] == U.format("neuve")
-    neuve["ts"] = 100_000 - 600                 # la relève a été synchronisée
+    neuve["ts"] = t - 600                       # la relève a été synchronisée
     choisir_au_demarrage(env, sonde)
     assert env["DATABASE_URL"] == U.format("neuve") and ENV_RELEVE not in env
+
+
+def test_une_base_pleine_et_perimee_ne_reprend_pas_la_main():
+    """20/12 : gentle-night bloquée sans relève ; summer-meadow, pleine et
+    vieille de plusieurs semaines, a repris la main avec le plan d'octobre."""
+    maintenant = 2_000_000
+    vieille = EtatBase("S", "s", False, quota_epuise=True,
+                       derniere_ts=maintenant - 30 * 86400, raison="pleine (957 Mo)")
+    vide = EtatBase("B2", "b2", True, derniere_ts=None)
+    vide2 = EtatBase("B3", "b3", True, derniere_ts=None)
+    active, releve = choisir([vieille, vide, vide2], maintenant=maintenant)
+    assert active.nom in ("B2", "B3") and releve is not None and releve.nom != active.nom
+    # Pleine mais à jour : elle garde la main, comme avant.
+    fraiche = EtatBase("P", "p", False, quota_epuise=True,
+                       derniere_ts=maintenant - 600, raison="pleine (960 Mo)")
+    assert choisir([fraiche, vide], maintenant=maintenant) == (fraiche, vide)
+
+
+def test_une_releve_non_synchronisee_est_signalee_sans_harceler():
+    """20/12 : « il faut impérativement une relève » — et qu'elle suive."""
+    temps = {"t": 1_000_000.0}
+    def ouvrir(url, ecriture=False):
+        raise RuntimeError("connexion refusée")
+    rot = _rotation(ouvrir=ouvrir, horloge=lambda: temps["t"])
+    assert rot.synchroniser_une_fois() is False
+    rot._signaler_une_synchro_en_retard()
+    assert len(rot.alertes) == 1 and "non synchronisée" in rot.alertes[0]
+    assert "connexion refusée" in rot.alertes[0]
+    temps["t"] += 3600
+    rot._signaler_une_synchro_en_retard()
+    assert len(rot.alertes) == 1, "une fois toutes les six heures"
+    temps["t"] += 6 * 3600
+    rot._signaler_une_synchro_en_retard()
+    assert len(rot.alertes) == 2
+    # Synchronisée il y a peu : rien à dire.
+    rot.derniere_synchro = temps["t"] - 600
+    temps["t"] += 7 * 3600
+    rot.derniere_synchro = temps["t"] - 600
+    rot._signaler_une_synchro_en_retard()
+    assert len(rot.alertes) == 2
