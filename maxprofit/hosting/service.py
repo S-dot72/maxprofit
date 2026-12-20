@@ -574,6 +574,16 @@ async def _servir(args) -> int:
             await bot.alerter("🟢 <b>Collecte démarrée</b>")
             if rotation is not None and rotation.message_de_demarrage():
                 await bot.alerter(rotation.message_de_demarrage())
+            if rotation is not None and rotation.releve is None:
+                # Incident du 20/12 : sans relève, une base qui épuise son
+                # quota garde ses données pour elle. Dit à chaque démarrage,
+                # plus seulement dans /etat.
+                await bot.alerter(
+                    f"⚠️ <b>Aucune base de relève</b> : si "
+                    f"{rotation.active.hote} épuise son quota, ses données "
+                    f"resteront bloquées et la course repartira sur une autre "
+                    f"base. Ajoutez une base vide sur Render "
+                    f"(DATABASE_URL_&lt;NOM&gt;).")
             taches.append(asyncio.create_task(bot.boucler(), name="telegram"))
 
         # La course du plan, dans un thread À PART et INACTIVE par défaut.
@@ -724,7 +734,31 @@ async def _servir(args) -> int:
         if reglage is not None:
             # La configuration lancée — ou arrêtée — depuis Telegram décide,
             # redémarrages compris ; `PLAN_DEMO` ne compte plus.
+            perime = None
             if reglage.lancee:
+                try:
+                    from maxprofit.hosting.pilotage import plan_perime
+                    conn = _ouvrir_en_ecriture()
+                    try:
+                        perime = plan_perime(conn, reglage)
+                    finally:
+                        conn.close()
+                except Exception:                # noqa: BLE001
+                    log.exception("Fraîcheur du plan non vérifiée")
+            if perime is not None:
+                # Incident du 20/12 : un vieux plan relancé sur une base de
+                # secours. Rien ne part sans un humain.
+                message = (
+                    f"⏸ <b>Course NON relancée</b> : {perime}. Ce n'est "
+                    f"sans doute pas le plan qui tournait (base de secours, "
+                    f"ou base active perdue). Rien ne part.\n"
+                    f"• /plan pour voir ce que contient cette base ;\n"
+                    f"• /demarrer reprendre pour relancer CE plan ;\n"
+                    f"• ou rétablissez la bonne base sur Render.")
+                log.warning("%s", message)
+                if bot is not None:
+                    await bot.alerter(message)
+            elif reglage.lancee:
                 course.debut_ts_sec = None
                 course.demarrer()
             else:

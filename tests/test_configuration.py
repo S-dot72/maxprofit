@@ -554,3 +554,41 @@ def test_un_lancement_ancien_sans_repere_detecte_le_capital(pilote):
     assert "Déjà lancé" in pilote("demarrer")
     pilote("capital", "750")
     assert "Lancé" in pilote("demarrer")
+
+
+def test_un_plan_perime_ne_repart_pas_seul():
+    """Incident du 20/12 : la rotation a pris une base de secours qui portait
+    le plan d'octobre, et la course l'a relancé sans un mot."""
+    import sqlite3
+    from maxprofit.hosting.pilotage import SEUIL_PLAN_PERIME_SEC, plan_perime
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE plan_etat (campagne TEXT, jour INT, solde REAL, "
+                 "maj_ts_sec INT)")
+    maintenant = 1_800_000_000
+    cfg = Configuration(lancee=True, campagne="plan-x",
+                        lancee_ts=maintenant - 30 * 86400)
+    assert "AUCUN état du plan plan-x" in plan_perime(conn, cfg, maintenant)
+    conn.execute("INSERT INTO plan_etat VALUES ('plan-x', 6, 186.25, ?)",
+                 (maintenant - 600,))
+    assert plan_perime(conn, cfg, maintenant) is None, "frais : il repart"
+    conn.execute("UPDATE plan_etat SET maj_ts_sec = ?",
+                 (maintenant - SEUIL_PLAN_PERIME_SEC - 60,))
+    raison = plan_perime(conn, cfg, maintenant)
+    assert "jour 6, solde 186.25 $" in raison and "n'a pas bougé" in raison
+    # Un plan lancé il y a cinq minutes n'a pas encore d'état : ce n'est pas
+    # un plan périmé.
+    neuf = Configuration(lancee=True, campagne="plan-y",
+                         lancee_ts=maintenant - 300)
+    assert plan_perime(conn, neuf, maintenant) is None
+
+
+def test_demarrer_reprendre_relance_la_meme_campagne(pilote):
+    assert "Aucune campagne" in pilote("demarrer", "reprendre")
+    pilote("demarrer")
+    campagne = pilote.charger().campagne
+    assert "tourne déjà" in pilote("demarrer", "reprendre")
+    pilote.sup.vivant = False                    # retenue par le garde-fou
+    reponse = pilote("demarrer", "reprendre")
+    assert "Reprise" in reponse and campagne in reponse
+    assert pilote.charger().campagne == campagne, "même campagne"
+    assert pilote.sup.relances == 2
