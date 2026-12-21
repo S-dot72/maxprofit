@@ -480,9 +480,10 @@ def test_l_apprentissage_d_avant_la_penetration_est_refait_au_demarrage():
     from maxprofit.apprentissage.lecons import StatTranche
     from maxprofit.live.apprenti import _mesure_tout
 
-    def avec(*noms):
+    def avec(*noms, par_contact=None):
         return SimpleNamespace(statistiques=tuple(
-            StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in noms))
+            StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in noms),
+            par_contact={} if par_contact is None else par_contact)
     assert not _mesure_tout(avec("elan_30m", "mouvement_heure"))
     assert _mesure_tout(avec("elan_30m", "mouvement_heure",
                              "penetration_meche"))
@@ -496,3 +497,59 @@ def test_la_photo_de_l_ordre_montre_la_penetration():
                                "penetration_cloture": -3.61}, s)
     assert "1 touche(s) · pénétration : mèches +1.4, clôtures -3.6 ampl." \
         in texte
+
+
+# --- le taux par contact avec la zone (20/12) -------------------------------
+
+def _par_contact_exemples():
+    """1er contact : 70 gagnés sur 100 ; 2e : 50 ; 3e : 30."""
+    sortie = []
+    for k, gagnes in ((0, 70), (1, 50), (2, 30)):
+        for i in range(100):
+            sortie.append(Exemple(T0 + 60 * (100 * k + i), "EURUSD_otc",
+                                  {"entrees_deja_offertes": float(k)},
+                                  i < gagnes))
+    return sortie
+
+
+def test_lecons_donne_le_taux_au_1er_2e_et_3e_contact():
+    a = apprendre(_par_contact_exemples())
+    assert a.par_contact == {0: (100, 70), 1: (100, 50), 2: (100, 30)}
+    texte = a.resume()
+    assert "Contacts avec la zone</b> (signaux rejoués" in texte
+    lignes = {l.split(" :")[0].strip(): l for l in texte.splitlines()
+              if "contact :" in l}
+    assert lignes["1er contact"].startswith("  1er contact : 70% sur 100")
+    assert "⚠" not in lignes["2e contact"]
+    assert lignes["3e contact"].endswith("⚠"), lignes["3e contact"]
+    # Conservé au passage par la base.
+    relu = Apprentissage.from_dict(a.to_dict())
+    assert relu.par_contact == a.par_contact
+    assert Apprentissage.from_dict({}).par_contact is None
+
+
+def test_un_apprentissage_sans_le_taux_par_contact_est_refait():
+    from maxprofit.apprentissage.lecons import StatTranche
+    from maxprofit.live.apprenti import _mesure_tout
+    stats = tuple(StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in
+                  ("elan_30m", "mouvement_heure", "penetration_meche"))
+    assert not _mesure_tout(SimpleNamespace(statistiques=stats,
+                                            par_contact=None))
+    assert _mesure_tout(SimpleNamespace(statistiques=stats, par_contact={}))
+
+
+def test_le_bilan_donne_le_taux_reel_par_contact():
+    import time as _t
+
+    from test_criteres import _ordre
+
+    from maxprofit.live.plan_demo import texte_du_bilan
+    ordres = [_ordre(i, g) for i, g in enumerate(
+        [True, True, False, True, False, False])]
+    for e, k in zip(ordres, (0, 0, 0, 1, 1, 2)):
+        e.brut = {"contexte": {"pas": 1, "entrees_deja_offertes": float(k)}}
+    texte = texte_du_bilan(ordres, int(_t.time()))
+    assert "\n<b>Par contact avec la zone</b>\n1er contact : 2/3 gagnés" \
+        in texte
+    assert "2e contact : 1/2 gagnés" in texte
+    assert "3e contact : 0/1 gagnés" in texte

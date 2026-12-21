@@ -268,6 +268,11 @@ class Apprentissage:
     laboratoire: Mapping = field(default_factory=dict)
     #: Jours d'historique rejoués.
     jours: int = 0
+    #: {entrées déjà offertes par la zone: (signaux, gagnés)} sur les signaux
+    #: rejoués : 0 pour le 1er contact, 1 pour le 2e… Demandé le 20/12 (« pour
+    #: le nombre de contact… notre objectif est en jeu »). `None` : appris
+    #: avant cette mesure, à refaire.
+    par_contact: Mapping[int, tuple[int, int]] | None = None
 
     # --- ce que la course demande ------------------------------------------
 
@@ -332,6 +337,9 @@ class Apprentissage:
         par_paire = self.texte_par_paire()
         if par_paire:
             lignes.append("\n" + par_paire)
+        contacts = self.texte_par_contact()
+        if contacts:
+            lignes.append("\n" + contacts)
         tableau = self.tableau()
         if tableau:
             lignes.append("\n<b>Avec ou contre le mouvement</b> (négatif = "
@@ -349,6 +357,22 @@ class Apprentissage:
             lignes += [f"• {r.tranche.libelle()} — {r.taux:.0%} sur {r.n}, "
                        f"puis {r.taux_validation:.0%} sur {r.n_validation}"
                        for r in self.candidates[:3]]
+        return "\n".join(lignes)
+
+    def texte_par_contact(self) -> str:
+        """Le taux de réussite au 1er, au 2e, au 3e contact avec la zone, sur
+        les signaux rejoués."""
+        if not self.par_contact:
+            return ""
+        lignes = ["<b>Contacts avec la zone</b> (signaux rejoués ; ⚠ = "
+                  "perdant prouvé à 95 %)"]
+        for k, (n, g) in sorted(self.par_contact.items()):
+            if not n:
+                continue
+            bas, haut = wilson(g, n, 1.96)
+            marque = " ⚠" if haut < SEUIL else ""
+            lignes.append(f"  {rang_du_contact(k)} : {g / n:.0%} sur {n} "
+                          f"(95 % : {bas:.0%}–{haut:.0%}){marque}")
         return "\n".join(lignes)
 
     def tableau(self, caracteristiques: Sequence[str] = TENDANCES) -> str:
@@ -459,6 +483,9 @@ class Apprentissage:
             "par_paire": {k: list(v) for k, v in self.par_paire.items()},
             "simulations": dict(self.simulations), "jours": self.jours,
             "laboratoire": dict(self.laboratoire),
+            "par_contact": (None if self.par_contact is None else
+                            {str(k): list(v)
+                             for k, v in self.par_contact.items()}),
         }
 
     @classmethod
@@ -482,7 +509,10 @@ class Apprentissage:
                        for k, v in (d.get("par_paire") or {}).items()},
             simulations=dict(d.get("simulations") or {}),
             laboratoire=dict(d.get("laboratoire") or {}),
-            jours=int(d.get("jours") or 0))
+            jours=int(d.get("jours") or 0),
+            par_contact=(None if d.get("par_contact") is None else
+                         {int(k): (int(v[0]), int(v[1]))
+                          for k, v in d["par_contact"].items()}))
 
 
 def _statistiques(exemples: Sequence[Exemple]) -> tuple[StatTranche, ...]:
@@ -495,6 +525,24 @@ def _statistiques(exemples: Sequence[Exemple]) -> tuple[StatTranche, ...]:
             if sous:
                 sortie.append(StatTranche(t, len(sous), _taux(sous)))
     return tuple(sortie)
+
+
+def rang_du_contact(entrees_deja_offertes: int) -> str:
+    """0 → « 1er contact », 1 → « 2e contact »…"""
+    k = int(entrees_deja_offertes)
+    return "1er contact" if k == 0 else f"{k + 1}e contact"
+
+
+def _par_contact(tries: Sequence[Exemple]) -> dict[int, tuple[int, int]]:
+    sortie: dict[int, list[int]] = {}
+    for e in tries:
+        v = e.contexte.get("entrees_deja_offertes")
+        if v is None:
+            continue
+        compte = sortie.setdefault(int(v), [0, 0])
+        compte[0] += 1
+        compte[1] += int(e.gagne)
+    return {k: (n, g) for k, (n, g) in sorted(sortie.items())}
 
 
 def _par_paire(tries: Sequence[Exemple]) -> dict[str, tuple[int, int]]:
@@ -521,11 +569,11 @@ def apprendre(exemples: Sequence[Exemple]) -> Apprentissage:
     """Les leçons que ces exemples PROUVENT. Voir le protocole en tête."""
     tries = sorted(exemples, key=lambda e: e.ts_sec)
     if not tries:
-        return Apprentissage(note="Aucun signal rejoué.")
+        return Apprentissage(note="Aucun signal rejoué.", par_contact={})
     base = dict(n=len(tries), taux=_taux(tries), debut_sec=tries[0].ts_sec,
                 fin_sec=tries[-1].ts_sec, statistiques=_statistiques(tries),
                 echeances=_comparer_echeances(tries),
-                par_paire=_par_paire(tries))
+                par_paire=_par_paire(tries), par_contact=_par_contact(tries))
     if len(tries) < N_MIN_EXEMPLES:
         return Apprentissage(**base, note=(
             f"Seulement {len(tries)} signaux : il en faut {N_MIN_EXEMPLES} "
