@@ -4079,6 +4079,23 @@ def _lignes_renfort(ordres, perdus) -> list[str]:
             f"solde de <b>{effet:+.2f} $</b>"]
 
 
+def _lignes_contacts(ordres, ligne) -> list[str]:
+    """Le taux RÉEL au 1er, au 2e, au 3e contact avec la zone (20/12 : « pour
+    le nombre de contact… notre objectif est en jeu »). Le même découpage
+    que /lecons sur les signaux rejoués."""
+    from maxprofit.apprentissage.lecons import rang_du_contact
+    par_rang: dict[int, list] = {}
+    for e in ordres:
+        v = _contexte_de(e).get("entrees_deja_offertes")
+        if v is not None:
+            par_rang.setdefault(int(v), []).append(e)
+    if not par_rang:
+        return []
+    return (["\n<b>Par contact avec la zone</b>"]
+            + [ligne(rang_du_contact(k), v)
+               for k, v in sorted(par_rang.items())])
+
+
 def _lignes_pause_rejouee(ordres) -> list[str]:
     """La pause après `PAUSE_ETUDIEE_APRES` pertes, rejouée sur les ordres
     réels pris dans l'ordre des clics : c'est son étude, tant que la course
@@ -4283,6 +4300,7 @@ def texte_du_bilan(executions, maintenant_sec: int,
     if par_pas:
         lignes.append("\n<b>Par pas</b> (ordres récents seulement)")
         lignes += [ligne(f"pas {k}", v) for k, v in sorted(par_pas.items())]
+    lignes += _lignes_contacts(ordres, ligne)
     lignes += _lignes_8e(ordres, ligne)
     lignes += _lignes_marques(ordres, ligne, maintenant_sec)
     lignes += _lignes_series(ordres)
