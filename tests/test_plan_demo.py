@@ -2871,7 +2871,8 @@ def test_mode_strict_apres_deux_pertes_evite_les_marques_qui_perdent(course, mon
     gardes = c._renforcer_apres_pertes(list(retenus))
     assert [g[0].pair for g in gardes] == ["AUDCAD_otc"]
     assert gardes[0][1]["renfort"] == 1.0
-    assert "mode strict après 2 pertes" in c._ligne_renfort()
+    # Dix pertes finissent les non marqués, puis les deux dernières.
+    assert "mode strict après 12 pertes d'affilée" in c._ligne_renfort()
     assert "Niveau évident" in c._ligne_renfort()
     # Un gain remet le compte à zéro : plus de tri.
     c.journal.ecrire(ordre(62, True))

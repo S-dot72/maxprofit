@@ -64,6 +64,9 @@ from datetime import datetime, timezone
 
 from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
+from maxprofit.live.mode_strict import (
+    SignalEcarte, compte_des_ecartes, duree, texte_de_l_analyse)
+from maxprofit.live.mode_strict import relire as relire_les_ecartes
 from maxprofit.core.errors import BotError
 from maxprofit.core.market_view import SequenceMarketView
 from maxprofit.core.payout import PLAFOND_PCT, au_plafond
@@ -361,6 +364,89 @@ def mode_strict_actif(maintenant: float | None = None) -> bool:
     if os.environ.get("MODE_STRICT", "1").strip() == "0":
         return False
     return (time.time() if maintenant is None else maintenant)         >= MODE_STRICT_DEPUIS_UTC
+
+
+#: LES PALIERS, décidés par l'utilisateur le 25/12 : « On va le faire
+#: graduellement : après deux pertes on évite les cas de perte liés aux études
+#: d'heures, après 3 pertes on évite les cas liés aux contacts également ».
+#:
+#: - Dès `MODE_STRICT_APRES_PERTES` (2) pertes d'affilée, en plus des marques
+#:   ci-dessus et SANS minimum d'ordres : 02 h UTC, contre l'heure en cours,
+#:   et l'élan des 30 dernières minutes sous `MODE_STRICT_ELAN_30M` (contre le
+#:   trade ; 44 % sur 209 signaux rejoués du 20 au 24/12, le seul tiers de
+#:   mouvement prouvé perdant).
+#: - Dès `MODE_STRICT_CONTACTS_APRES_PERTES` (3) : aussi les 2e et 3e contacts
+#:   avec la zone, seul un 1er contact part (rejeu : 62, 52 puis 48 % ; ordres
+#:   réels : 57, 48 puis 47 %).
+#:
+#: ⚠ Choisis APRÈS avoir vu ces chiffres, « du hasard ou pas » : c'est une
+#: décision de l'utilisateur, pas un résultat prouvé. /strict analyse chaque
+#: palier (`palier_strict`) et les signaux qu'il écarte.
+MODE_STRICT_HEURE: tuple[str, ...] = ("heure_evitee", "contre_heure")
+MODE_STRICT_ELAN_30M = -3.31
+MODE_STRICT_CONTACTS_APRES_PERTES = 3
+#: Les signaux écartés gardés avec l'état de la course, pour /strict.
+STRICT_ECARTES_MAX = 400
+#: Au-delà, un signal écarté sans bougie d'échéance ne sera jamais jugé.
+STRICT_ABANDON_SEC = 3 * 3600
+
+
+def marques_ou_l_on_perd(ordres) -> tuple[str, ...]:
+    """Les marques dont les ordres gagnent moins souvent que les autres, avec
+    au moins `MODE_STRICT_MIN_ORDRES` ordres de chaque côté."""
+    choisies = []
+    for cle, _ in MARQUES:
+        lus = [(e, marque(cle, _contexte_de(e))) for e in ordres]
+        marques = [e for e, m in lus if m]
+        autres = [e for e, m in lus if m is False]
+        if len(marques) < MODE_STRICT_MIN_ORDRES or \
+                len(autres) < MODE_STRICT_MIN_ORDRES:
+            continue
+        taux = lambda l: sum(e.resultat == "win" for e in l) / len(l)
+        if taux(marques) < taux(autres):
+            choisies.append(cle)
+    return tuple(choisies)
+
+
+def motifs_du_mode_strict(ctx, pertes: int,
+                          marques: tuple[str, ...] = ()) -> list[str]:
+    """Pourquoi le mode strict évite ce signal après `pertes` pertes
+    d'affilée ; vide s'il le laisse partir. `marques` : celles qui perdent le
+    plus sur nos ordres (`marques_du_mode_strict`)."""
+    if pertes < MODE_STRICT_APRES_PERTES:
+        return []
+    motifs = [m for m in dict.fromkeys((*MODE_STRICT_HEURE, *marques))
+              if marque(m, ctx)]
+    elan = ctx.get("elan_30m")
+    if elan is not None and elan < MODE_STRICT_ELAN_30M:
+        motifs.append("elan_30m")
+    if pertes >= MODE_STRICT_CONTACTS_APRES_PERTES and \
+            ctx.get("entrees_deja_offertes", 0) >= 1:
+        motifs.append("contact")
+    return motifs
+
+
+def texte_de_ce_que_le_mode_strict_evite(marques: tuple[str, ...]) -> str:
+    """Ce qu'il évite dès le premier palier, en clair."""
+    noms = dict(MARQUES)
+    return ", ".join(
+        [noms.get(m, m) for m in dict.fromkeys((*MODE_STRICT_HEURE, *marques))]
+        + [f"élan 30 min contre le trade (sous {MODE_STRICT_ELAN_30M:.2f})"])
+
+
+def ordres_que_le_mode_strict_laisse(ordres, marques: tuple[str, ...]
+                                     ) -> tuple[int, int, int]:
+    """Ce que les paliers coûtent, lu sur nos ordres : (ordres pris hors du
+    tri, combien seraient partis après 2 pertes, après 3)."""
+    libres = [c for c in map(_contexte_de, ordres)
+              if c.get(REGIME_DES_MARQUES["contre_heure"])
+              and not c.get("renfort")]
+    passent = [sum(not motifs_du_mode_strict(c, n, marques) for c in libres)
+               for n in (MODE_STRICT_APRES_PERTES,
+                         MODE_STRICT_CONTACTS_APRES_PERTES)]
+    return len(libres), passent[0], passent[1]
+
+
 #: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
 #: (trou de collecte).
 DELAI_MAX_BLANC_SEC = 900
@@ -697,6 +783,12 @@ class Etat:
     #: heure par heure, le disent — bougies vues, signaux, et la raison de
     #: chaque signal écarté.
     activite: dict[int, dict[str, int]] = field(default_factory=dict)
+    #: Le mode strict : le palier ANNONCÉ (0 : pas en vigueur), depuis quand,
+    #: et les signaux qu'il a écartés (`live.mode_strict`). Sauvés avec
+    #: l'état : un redémarrage ne réannonce rien et n'efface pas l'analyse.
+    strict_palier: int = 0
+    strict_depuis_ts: int = 0
+    strict_ecartes: list[SignalEcarte] = field(default_factory=list)
 
     def noter(self, compteur: str, n: int = 1,
               ts_sec: int | None = None) -> None:
@@ -1138,6 +1230,10 @@ class CoursePlanDemo:
         self._renfort_actif = False
         #: (instant, marques) du mode strict, recalculées au plus chaque heure.
         self._marques_strictes: tuple[float, tuple[str, ...]] | None = None
+        #: Les pertes d'affilée vues par le fil de la course (le palier du
+        #: mode strict), et si la dernière lecture du journal a réussi.
+        self._pertes_vues = 0
+        self._pertes_lues = True
         #: Pourquoi aucun ordre ne part en ce moment, s'il y a une raison.
         self.attente_confirmation: str | None = None
         #: Le dernier ordre pour lequel un silence a déjà été signalé.
@@ -2434,7 +2530,9 @@ class CoursePlanDemo:
         if recalage is not None:
             self._prevenir(self._recaler_le_capital(recalage))
         self._juger_les_signaux_a_blanc()
+        self._juger_les_signaux_ecartes()
         self._verifier_les_pertes()
+        self._annoncer_le_mode_strict()
         if self._un_ordre_reste_a_confirmer():
             return False
         if self.etat.session is None:
@@ -2464,6 +2562,7 @@ class CoursePlanDemo:
         self.jouer_un_pas(signal)
         self._verifier_les_pertes(forcer=True)
         self._annoncer_la_pause_si_besoin()
+        self._annoncer_le_mode_strict()
         return True
 
     # --- la pause après deux pertes ----------------------------------------
@@ -2475,11 +2574,17 @@ class CoursePlanDemo:
         if not seuils:
             return 0
         try:
-            derniers = self.journal.derniers_resultats(max(seuils) + 8)
+            # Assez loin pour compter toute la série, égalités comprises :
+            # les annonces la citent.
+            derniers = self.journal.derniers_resultats(max(seuils) + 28)
         except Exception as erreur:              # noqa: BLE001
+            # Une panne de la base n'est pas un gain : le dernier compte
+            # connu tient, et le mode strict ne se lève pas.
             log.warning("Journal illisible pour les pertes d'affilée : %s",
                         erreur)
-            return 0
+            self._pertes_lues = False
+            return self._pertes_vues
+        self._pertes_lues = True
         n = 0
         for ts, resultat in derniers:
             if ts <= self._gain_a_blanc_ms or resultat == "win":
@@ -2506,7 +2611,7 @@ class CoursePlanDemo:
         if not forcer and \
                 maintenant - self._pause_verifiee_ts < VERIFIER_PAUSE_SEC:
             return
-        n = self._pertes_daffilee()
+        n = self._pertes_vues = self._pertes_daffilee()
         self._pause_verifiee_ts = maintenant
         self._pause_active = (PERTES_AVANT_PAUSE is not None
                               and n >= PERTES_AVANT_PAUSE)
@@ -2522,11 +2627,15 @@ class CoursePlanDemo:
             return MODE_STRICT_APRES_PERTES
         return None
 
-    def _marques_du_renfort(self) -> tuple[str, ...]:
-        """Les marques qu'un signal ne doit pas porter sous le tri."""
+    def _motifs_du_tri(self, ctx, pertes: int) -> list[str]:
+        """Pourquoi le tri écarte ce signal (renfort, ou palier du mode
+        strict) ; vide s'il part."""
         if RENFORT_APRES_PERTES is not None:
-            return tuple(m.removeprefix("marque_") for m in MARQUES_EPROUVEES)
-        return self.marques_du_mode_strict()
+            return [m for m in (x.removeprefix("marque_")
+                                for x in MARQUES_EPROUVEES)
+                    if marque(m, ctx)]
+        return motifs_du_mode_strict(ctx, pertes,
+                                     self.marques_du_mode_strict())
 
     def marques_du_mode_strict(self) -> tuple[str, ...]:
         """Les marques « où l'on perd le plus souvent » sur nos ordres réels
@@ -2543,44 +2652,122 @@ class CoursePlanDemo:
         except Exception as erreur:              # noqa: BLE001
             log.warning("Mode strict : journal illisible (%s)", erreur)
             return self._marques_strictes[1] if self._marques_strictes else ()
-        choisies = []
-        for cle, _ in MARQUES:
-            lus = [(e, marque(cle, _contexte_de(e))) for e in ordres]
-            marques = [e for e, m in lus if m]
-            autres = [e for e, m in lus if m is False]
-            if len(marques) < MODE_STRICT_MIN_ORDRES or \
-                    len(autres) < MODE_STRICT_MIN_ORDRES:
-                continue
-            taux = lambda l: sum(e.resultat == "win" for e in l) / len(l)
-            if taux(marques) < taux(autres):
-                choisies.append(cle)
-        self._marques_strictes = (maintenant, tuple(choisies))
+        self._marques_strictes = (maintenant, marques_ou_l_on_perd(ordres))
         return self._marques_strictes[1]
 
     def _renforcer_apres_pertes(self, retenus: list) -> list:
         """Après assez de pertes d'affilée (renfort, ou mode strict dès le
-        24/12), ne garde que les signaux qui ne portent aucune des marques
-        du tri, et étiquette `renfort` ceux qu'elle garde."""
+        24/12), ne garde que les signaux que le tri laisse partir, et
+        étiquette `renfort` ceux qu'elle garde. Le mode strict se durcit par
+        paliers avec les pertes : le palier est dans `palier_strict`."""
         seuil = self._seuil_renfort()
         if seuil is None or not retenus:
             return retenus
-        self._renfort_actif = self._pertes_daffilee() >= seuil
+        pertes = self._pertes_vues = self._pertes_daffilee()
+        self._renfort_actif = pertes >= seuil
         if not self._renfort_actif:
             return retenus
-        a_eviter = self._marques_du_renfort()
         gardes = []
         for retenu in retenus:
             signal, ctx = retenu[0], retenu[1]
-            motifs = [m for m in a_eviter if marque(m, ctx)]
+            motifs = self._motifs_du_tri(ctx, pertes)
             if motifs:
                 self.etat.noter("renfort")
+                if motifs == ["contact"]:
+                    self.etat.noter("renfort_contact")
+                if RENFORT_APRES_PERTES is None:
+                    self._noter_un_ecarte(retenu, pertes, motifs)
                 log.info("%s %s non joué : %d pertes d'affilée, et il est "
                          "marqué %s.", signal.pair, signal.direction.name,
-                         seuil, ", ".join(motifs))
+                         pertes, ", ".join(motifs))
                 continue
             ctx["renfort"] = 1.0
+            if RENFORT_APRES_PERTES is None:
+                ctx["palier_strict"] = float(
+                    min(pertes, MODE_STRICT_CONTACTS_APRES_PERTES))
             gardes.append(retenu)
         return gardes
+
+    def _noter_un_ecarte(self, candidat, pertes: int, motifs) -> None:
+        """Garde un signal que le mode strict n'a pas joué, pour savoir ce
+        qu'il aurait donné. Un par paire et par échéance : une zone qui reste
+        touchée signale à chaque minute, la course n'en aurait joué qu'un."""
+        signal = candidat[0]
+        bougies = candidat[3] if len(candidat) > 3 else None
+        if not bougies:
+            return
+        derniere = bougies[-1]
+        entree_ts = derniere.ts_sec + 60
+        ecartes = self.etat.strict_ecartes
+        if any(r.paire == signal.pair and r.echeance > entree_ts
+               for r in ecartes):
+            return
+        ecartes.append(SignalEcarte(
+            entree_ts, signal.pair, signal.direction is Direction.CALL,
+            float(derniere.close), entree_ts + int(signal.expiry_sec),
+            tuple(motifs), pertes))
+        del ecartes[:-STRICT_ECARTES_MAX]
+
+    def _juger_les_signaux_ecartes(self) -> None:
+        """Ce que les signaux écartés auraient donné, comme le rejeu : la
+        clôture de la minute qui finit à l'échéance contre celle de la bougie
+        de signal. Aucun ordre, et rien d'autre ne change."""
+        maintenant = int(time.time())
+        for r in self.etat.strict_ecartes:
+            if r.issue or maintenant < r.echeance + 60:
+                continue
+            sortie = None
+            if r.paire in self.paires_collectees:
+                try:
+                    sortie = next(
+                        (b.close for b in self.bougies_collectees(r.paire, 240)
+                         if b.ts_sec == r.echeance - 60), None)
+                except BotError:
+                    sortie = None
+            if sortie is not None:
+                r.juger(float(sortie))
+            elif maintenant - r.echeance >= STRICT_ABANDON_SEC:
+                r.issue = "inconnu"
+
+    def _annoncer_le_mode_strict(self) -> None:
+        """Dit UNE fois que le mode strict commence, qu'il se durcit, qu'il
+        finit (25/12 : « après deux pertes avertis qu'on est passé en mode
+        strict »)."""
+        if RENFORT_APRES_PERTES is not None or not self._pertes_lues:
+            return
+        e, n, seuil = self.etat, self._pertes_vues, self._seuil_renfort()
+        palier = (0 if seuil is None or n < seuil
+                  else min(n, MODE_STRICT_CONTACTS_APRES_PERTES))
+        avant, e.strict_palier = e.strict_palier, palier
+        if palier == avant:
+            return
+        maintenant = int(time.time())
+        if palier > avant:
+            if not avant:
+                e.strict_depuis_ts = maintenant
+            contacts = palier >= MODE_STRICT_CONTACTS_APRES_PERTES
+            self._prevenir(
+                f"🛡 <b>Mode strict{', 2e palier' if contacts else ''}</b> : "
+                f"{n} pertes d'affilée. Le prochain ordre évite "
+                + texte_de_ce_que_le_mode_strict_evite(
+                    self.marques_du_mode_strict())
+                + (", et les 2e et 3e contacts avec la zone : seul un 1er "
+                   "contact part, l'attente peut être longue."
+                   if contacts else
+                   f". Après {MODE_STRICT_CONTACTS_APRES_PERTES} pertes, il "
+                   f"évitera aussi les 2e et 3e contacts avec la zone.")
+                + " Il finit au prochain gain."
+                + self._pas_en_attente(" La session en cours garde son pas "
+                                       "{} jusque-là.")
+                + "\n/strict montre ce qu'il écarte et ses faiblesses.")
+        elif palier == 0 and seuil is not None:
+            self._prevenir(
+                f"✅ <b>Fin du mode strict</b> : un gain après "
+                f"{duree(maintenant - e.strict_depuis_ts)}. "
+                + compte_des_ecartes(
+                    r for r in e.strict_ecartes
+                    if r.ts_sec >= e.strict_depuis_ts).capitalize()
+                + ".\n/strict en fait l'analyse.")
 
     def _annoncer_la_pause_si_besoin(self) -> None:
         """Après un ordre : si la pause commence, le dire UNE fois."""
@@ -2687,11 +2874,12 @@ class CoursePlanDemo:
                     f"prochain ordre ne part ni contre l'heure en cours ni "
                     f"contre une leçon")
         marques = (self._marques_strictes or (0, ()))[1]
-        noms = dict(MARQUES)
-        return (f"  🛡 mode strict après {seuil} pertes d'affilée : le "
-                f"prochain ordre évite "
-                + (", ".join(noms.get(m, m) for m in marques)
-                   if marques else "aucune marque (pas encore assez d'ordres)"))
+        return (f"  🛡 mode strict après {self._pertes_vues} pertes "
+                f"d'affilée : le prochain ordre évite "
+                + texte_de_ce_que_le_mode_strict_evite(marques)
+                + (", et les 2e et 3e contacts avec la zone"
+                   if self._pertes_vues >= MODE_STRICT_CONTACTS_APRES_PERTES
+                   else ""))
 
     def _signaler_un_silence(self) -> None:
         """Prévient UNE fois quand aucun ordre n'est parti depuis
@@ -3639,12 +3827,23 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
                f"signal(aux) à blanc ({a.get('a_blanc_gagne', 0)} gagné(s), "
                f"{a.get('a_blanc_perdu', 0)} perdu(s))"
                if a.get("pause_pertes") or a.get("a_blanc") else "")
-            + (f" ; renfort après {RENFORT_APRES_PERTES or 2} pertes : "
-               f"{a['renfort']} signal(aux) non joué(s) (contre l'heure ou "
-               f"une leçon)" if a.get("renfort") else "")
+            + _texte_du_tri(a)
             + f" ; {a.get('retenus', 0)} "
             f"retenu(s), {a.get('independance', 0)} pas reporté(s) "
             f"(indépendance), {a.get('ordres', 0)} ordre(s).")
+
+
+def _texte_du_tri(a: dict[str, int]) -> str:
+    """Les signaux que le renfort, ou le mode strict, a écartés."""
+    if not a.get("renfort"):
+        return ""
+    if RENFORT_APRES_PERTES is not None:
+        return (f" ; renfort après {RENFORT_APRES_PERTES} pertes : "
+                f"{a['renfort']} signal(aux) non joué(s) (contre l'heure ou "
+                f"une leçon)")
+    return (f" ; mode strict : {a['renfort']} signal(aux) non joué(s)"
+            + (f", dont {a['renfort_contact']} pour le seul contact avec la "
+               f"zone" if a.get("renfort_contact") else ""))
 
 
 def _texte_des_marques(a: dict[str, int]) -> str:
@@ -3742,6 +3941,11 @@ def sauver_etat(conn, campagne: str, etat: Etat, jour_utc_courant: int) -> None:
                      "_activite": {str(h): v
                                    for h, v in etat.activite.items()},
                      "_session_suspendue": etat.session_suspendue,
+                     "_strict": {
+                         "palier": etat.strict_palier,
+                         "depuis": etat.strict_depuis_ts,
+                         "ecartes": [r.en_liste()
+                                     for r in etat.strict_ecartes]},
                      "_apprentissage": (etat.apprentissage.to_dict()
                                         if etat.apprentissage else None)}),
          etat.demarre_ts),
@@ -3803,6 +4007,10 @@ def charger_etat(conn, campagne: str, plan: PlanCapital) -> tuple[Etat, int] | N
     etat.quarantaines_subies = {
         str(k): int(v) for k, v in (sauve.get("_quarantaines") or {}).items()}
     etat.session_suspendue = sauve.get("_session_suspendue") or None
+    mode_strict = sauve.get("_strict") or {}
+    etat.strict_palier = int(mode_strict.get("palier") or 0)
+    etat.strict_depuis_ts = int(mode_strict.get("depuis") or 0)
+    etat.strict_ecartes = relire_les_ecartes(mode_strict)
     if sauve.get("_apprentissage"):
         try:
             etat.apprentissage = Apprentissage.from_dict(sauve["_apprentissage"])
@@ -4392,17 +4600,75 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
             marques = course.marques_du_mode_strict()
         except Exception:                        # noqa: BLE001
             marques = ()
-        noms = dict(MARQUES)
         lignes.append(
             f"🛡 Mode strict après {MODE_STRICT_APRES_PERTES} pertes "
             f"d'affilée : évite "
-            + (", ".join(noms.get(m, m) for m in marques) if marques
-               else "aucune marque pour l'instant (moins de "
-                    f"{MODE_STRICT_MIN_ORDRES} ordres, ou aucune ne perd plus)")
-            + (" — EN VIGUEUR" if course._renfort_actif else ""))
+            + texte_de_ce_que_le_mode_strict_evite(marques)
+            + f" ; après {MODE_STRICT_CONTACTS_APRES_PERTES} : aussi les 2e "
+            f"et 3e contacts avec la zone"
+            + (f" — EN VIGUEUR ({course._pertes_vues} pertes d'affilée)"
+               if course._renfort_actif else "")
+            + " (/strict l'analyse)")
     if course.recalage is not None:
         lignes.append(course.recalage.ligne())
     return "\n".join(lignes)
+
+
+def strict(course, ouvrir=None) -> str:
+    """`/strict` : l'analyse du mode strict dès son lancement, sur SA propre
+    connexion comme /bilan (voir `live.mode_strict`)."""
+    if course is None:
+        return "Course indisponible."
+    from pathlib import Path
+
+    from maxprofit.store.db import open_read_only
+    maintenant = int(time.time())
+    courante = course.journal.campagne
+    precedentes = tuple(dict.fromkeys(
+        c for c in course.campagnes_precedentes if c and c != courante))
+    conn = ouvrir() if ouvrir else open_read_only(Path("lecture"))
+    try:
+        campagnes = [JournalExecution(conn, c).toutes()
+                     for c in (*precedentes, courante)]
+        # Ceux des campagnes d'avant une relance, dans leur état sauvé ; ceux
+        # de la campagne en cours, en mémoire (l'état sauvé a dix minutes).
+        ecartes = []
+        if precedentes:
+            for (compteurs,) in conn.execute(
+                    f"""SELECT compteurs FROM plan_etat
+                        WHERE campagne IN ({", ".join("?" * len(precedentes))})
+                          AND maj_ts_sec >= ?""",
+                    (*precedentes, MODE_STRICT_DEPUIS_UTC)).fetchall():
+                ecartes += relire_les_ecartes(
+                    json.loads(compteurs or "{}").get("_strict"))
+    finally:
+        try:
+            conn.close()
+        except Exception:                        # noqa: BLE001
+            pass
+    ecartes += list(course.etat.strict_ecartes)
+    ordres = [e for liste in campagnes for e in liste
+              if e.accepte and e.resultat in ("win", "loose")
+              and _contexte_de(e).get("marquage")]
+    marques = (course._marques_strictes[1] if course._marques_strictes
+               else marques_ou_l_on_perd(ordres))
+    n = course._pertes_vues
+    if course._seuil_renfort() is None:
+        etat = "coupé (MODE_STRICT=0 sur Render)"
+    elif course.etat.strict_palier:
+        etat = (f"EN VIGUEUR depuis "
+                f"{duree(maintenant - course.etat.strict_depuis_ts)}, {n} "
+                f"pertes d'affilée")
+    else:
+        etat = f"pas en vigueur ({n} perte(s) d'affilée)"
+    return texte_de_l_analyse(
+        campagnes, ecartes, maintenant=maintenant,
+        depuis=MODE_STRICT_DEPUIS_UTC, seuil=MODE_STRICT_APRES_PERTES,
+        palier_contacts=MODE_STRICT_CONTACTS_APRES_PERTES, etat=etat,
+        evite=texte_de_ce_que_le_mode_strict_evite(marques),
+        laisse=ordres_que_le_mode_strict_laisse(ordres, marques),
+        libelles={**dict(MARQUES), "elan_30m": "Élan 30 min contre le trade",
+                  "contact": "2e ou 3e contact avec la zone"})
 
 
 def bilan(course, ouvrir=None) -> str:

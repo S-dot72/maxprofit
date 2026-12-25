@@ -56,7 +56,8 @@ from maxprofit.hosting.superviseur import Superviseur
 from maxprofit.live.plan_demo import (
     UNIVERS_PRE_INSCRIT, audit, bilan, decision, demander_reprise, echeances,
     entrees, experiences, fabriquer_course, laboratoire, lecons, potentiel,
-    protocole, rapatrier, reference8, simples, simulation, stabilite, ticks)
+    protocole, rapatrier, reference8, simples, simulation, stabilite, strict,
+    ticks)
 from maxprofit.hosting.pilotage import (
     Pilote, alerte_sans_configuration, consigne_de_la_base, gouverne)
 from maxprofit.hosting.rotation import ARRET_FORCE_SEC, CODE_BASCULE, Rotation
@@ -410,6 +411,8 @@ async def _servir(args) -> int:
                 getattr(getattr(rotation, "releve", None), "url", None))
             bot._bilan = lambda: asyncio.to_thread(
                 bilan, getattr(_course.get("sup"), "_course", None))
+            bot._strict = lambda: asyncio.to_thread(
+                strict, getattr(_course.get("sup"), "_course", None))
             bot._echeances = lambda: asyncio.to_thread(
                 echeances, getattr(_course.get("sup"), "_course", None))
             bot._simulation = lambda: asyncio.to_thread(
