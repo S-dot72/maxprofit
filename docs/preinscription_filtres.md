@@ -286,3 +286,49 @@ Demandé par l'utilisateur le 07/12, avant tout regard sur les taux :
   le 31/12.
 - **Au 07/12**, F1 comptait 20 ordres marqués sur 68 mesurés ; aucun taux
   n'avait été regardé.
+
+### Avenant du 25/12 : le mode strict, ses paliers et son analyse
+
+Le 20/12, l'utilisateur a décidé du **mode strict**, avant les résultats du
+24/12 : après deux pertes d'affilée, la course évite les marques dont les
+ordres gagnent moins souvent que les autres (au moins 30 ordres de chaque
+côté). Il est en vigueur depuis le 24/12 00:00 UTC (`MODE_STRICT=0` le coupe).
+
+Le 25/12, après avoir lu `/bilan` et `/lecons`, il l'a durci par paliers :
+
+> « On va le faire graduellement : après deux pertes on évite les cas de perte
+> liés aux études d'heures, après 3 pertes on évite les cas liés aux contacts
+> également »
+
+- **Dès 2 pertes d'affilée**, en plus de ces marques et sans minimum
+  d'ordres : 02 h UTC, contre l'heure en cours, et l'élan des 30 dernières
+  minutes sous −3,31 amplitudes (contre le trade).
+- **Dès 3 pertes** : aussi les 2e et 3e contacts avec la zone. Seul un 1er
+  contact part.
+- Un gain remet le compte à zéro. Un signal écarté n'est pas rejoué plus tard.
+
+**Les chiffres qui ont décidé, vus avant.**
+- L'élan 30 min sous −3,31 : 44 % sur 209 signaux rejoués du 20 au 24/12,
+  prouvé perdant à 95 %.
+- Contre l'heure en cours, juste après 2 pertes : 1 gain sur 6 ordres réels.
+- Les contacts : 62, 52 puis 48 % sur le rejeu ; 57, 48 puis 47 % sur les
+  ordres réels.
+
+Le choix vient APRÈS les chiffres, et l'utilisateur l'assume : « du hasard ou
+pas ». Rien n'est prouvé, sauf l'élan 30 min sur ce rejeu de quatre jours.
+
+**L'analyse, dès le lancement.** Demandée le 25/12 : « j'aimerais qu'on analyse
+ce mode dès son lancement dans le bot pour voir ses faiblesses ».
+- Telegram annonce le passage en mode strict, le 2e palier et la fin.
+- Chaque signal écarté est noté avec ses raisons, un par paire et par quart
+  d'heure, puis jugé à son échéance sur nos bougies, sans ordre.
+- `/strict` montre ses passages, l'attente du premier ordre, les ordres qu'il a
+  laissés partir (`palier_strict` dans leur contexte) et les signaux écartés,
+  raison par raison.
+- Une faiblesse n'est dite prouvée que si l'écart tient à 95 % ; sinon elle est
+  « à surveiller ».
+
+**L'effet sur les études marquées.** Les ordres à 02 h UTC et contre l'heure en
+cours ne partent plus après 2 pertes : le regard du 31/12 en comptera moins.
+Aucun biais n'est attendu de ce côté : le 25/12, les pertes ne s'enchaînaient
+pas plus que le hasard (z = −0,1 sur 466 ordres).
