@@ -62,7 +62,8 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
-from maxprofit.apprentissage.contacts import contacts, niveau_a_atteindre
+from maxprofit.apprentissage.contacts import (
+    AncienNiveau, ancien_niveau, contacts, niveau_a_atteindre)
 from maxprofit.apprentissage.contexte import FENETRE, cassure_m1
 from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
@@ -1328,6 +1329,8 @@ class CoursePlanDemo:
         #: vente).
         self._contacts_du_signal: list[int] = []
         self._objectif_du_signal: float | None = None
+        self._ancien_du_signal: AncienNiveau | None = None
+        self._amplitude_du_signal = 0.0
         #: Les contacts des ordres passés, relus pour /series et /strict.
         self._contacts_relus: dict[int, dict] = {}
         #: `(png, légende) -> None`, posé par le service : l'image de chaque
@@ -1688,9 +1691,11 @@ class CoursePlanDemo:
         return signal
 
     def _lire_les_niveaux(self, signal, bougies) -> None:
-        """Pour l'image de l'ordre : les contacts avec la zone, et le niveau à
-        atteindre. Jamais bloquant : sans eux, l'image part quand même."""
+        """Pour l'image de l'ordre : les contacts avec la zone, le niveau que
+        le dernier mouvement vient de créer et celui d'avant. Jamais bloquant :
+        sans eux, l'image part quand même."""
         self._contacts_du_signal, self._objectif_du_signal = [], None
+        self._ancien_du_signal, self._amplitude_du_signal = None, 0.0
         niveau = (signal.features or {}).get("niveau")
         if not niveau:
             return
@@ -1701,8 +1706,12 @@ class CoursePlanDemo:
                 / len(vue[-60:]) or 1e-12
             liste = contacts(vue, call, float(niveau), amplitude)
             self._contacts_du_signal = [vue[c.debut].ts_sec for c in liste]
-            self._objectif_du_signal = niveau_a_atteindre(vue, call, liste,
-                                                          amplitude)
+            objectif = niveau_a_atteindre(vue, call, liste, amplitude)
+            self._objectif_du_signal = objectif
+            self._ancien_du_signal = ancien_niveau(
+                vue, call, vue[-1].close if objectif is None else objectif,
+                amplitude)
+            self._amplitude_du_signal = amplitude
         except Exception:                        # noqa: BLE001
             log.warning("Niveaux de l'image illisibles", exc_info=True)
 
@@ -2461,29 +2470,26 @@ class CoursePlanDemo:
         if self._envoyer_image is None or not self._bougies_du_signal:
             return
         try:
-            from maxprofit.live.graphique import graphique_m1
+            from maxprofit.live.graphique import _prix, graphique_m1
             call = signal.direction is Direction.CALL
             niveau = (signal.features or {}).get("niveau") or None
             tolerance = getattr(self.strategie.p, "tolerance_pct", 0.02)
             marge = niveau * tolerance / 100 if niveau else 0.0
             bougies = self._bougies_du_signal
-            objectif = self._objectif_du_signal
-            png = graphique_m1(bougies, niveau, marge, call, objectif=objectif,
-                               contacts=self._contacts_du_signal)
+            ancien = self._ancien_du_signal
+            png = graphique_m1(bougies, niveau, marge, call,
+                               objectif=self._objectif_du_signal,
+                               contacts=self._contacts_du_signal,
+                               ancien=ancien.prix if ancien else None)
             heure = datetime.fromtimestamp(bougies[-1].ts_sec + 60,
                                            timezone.utc)
-            zone = (f"zone {niveau:.5f} ({'support' if call else 'résistance'})"
-                    if niveau else "")
-            if niveau and objectif:
-                hauteur = (ctx or {}).get("hauteur_zones")
-                zone += (f" → à atteindre {objectif:.5f} "
-                         f"({'résistance' if call else 'support'}"
-                         + (f", {hauteur:.1f} ampl. entre les deux"
-                            if hauteur is not None else "") + ")")
-            zone += "\n" if niveau else ""
+            zone = (texte_des_niveaux(
+                niveau, call, self._objectif_du_signal, ancien,
+                bougies[-1].close, self._amplitude_du_signal) + "\n"
+                if niveau else "")
             legende = (
                 f"📸 <b>{signal.pair}</b> {sens.upper()} {mise:.2f} $ · pas "
-                f"{pas}/{pas_max}\n{zone}entrée {bougies[-1].close:.5f} à "
+                f"{pas}/{pas_max}\n{zone}entrée {_prix(bougies[-1].close)} à "
                 f"{heure:%H:%M} UTC · échéance "
                 f"{self.strategie.p.expiry_sec // 60} min"
                 + texte_de_l_ouverture(bougies[-1].close, call, execution)
@@ -3830,6 +3836,30 @@ def _sessions_du_jour(journee, cible: int) -> str:
     return f"{g}/{cible} gagnée{'s' if g > 1 else ''}{perdues}"
 
 
+def texte_des_niveaux(niveau: float, call: bool, objectif: float | None,
+                      ancien: AncienNiveau | None, entree: float,
+                      amplitude: float) -> str:
+    """Les niveaux de l'image, une ligne chacun, à la couleur de leur trait,
+    avec le chemin qu'il reste depuis l'entrée."""
+    from maxprofit.live.graphique import _prix
+    lignes = [f"🟡 {'support' if call else 'résistance'} {_prix(niveau)} : la "
+              f"zone"]
+
+    def reste(prix: float) -> str:
+        return f"à {abs(prix - entree) / amplitude:.1f} ampl. de l'entrée"
+    if objectif is not None:
+        lignes.append(f"🔵 {'nouvelle résistance' if call else 'nouveau support'}"
+                      f" {_prix(objectif)}, {reste(objectif)}")
+    if ancien is not None:
+        fois = (f"{'touchée' if call else 'touché'} {ancien.fois} fois, la "
+                f"dernière" if ancien.fois > 1 else
+                f"{'touchée' if call else 'touché'}")
+        lignes.append(f"🟣 {'ancienne résistance' if call else 'ancien support'}"
+                      f" {_prix(ancien.prix)}, {reste(ancien.prix)}, {fois} il "
+                      f"y a {ancien.minutes:.0f} min")
+    return "\n".join(lignes)
+
+
 def texte_du_contexte(ctx: dict, signal) -> str:
     """Ce que le bot a mesuré au moment d'entrer, pour la légende.
 
@@ -3860,11 +3890,9 @@ def texte_du_contexte(ctx: dict, signal) -> str:
                       f"le sens du trade")
     if "taille_bougie" in ctx:
         entree.append(f"bougie d'entrée ×{ctx['taille_bougie']:.1f}")
-    if "reste_a_atteindre" in ctx:
-        # Vers le niveau bleu de l'image.
-        entree.append(f"il reste {ctx['reste_a_atteindre']:.1f} ampl. jusqu'au "
-                      f"niveau à atteindre")
-    elif ctx.get("espace_obstacle", 99.0) < 99.0:
+    # Avec un niveau bleu sur l'image, sa ligne dit déjà la place restante.
+    if "reste_a_atteindre" not in ctx and \
+            ctx.get("espace_obstacle", 99.0) < 99.0:
         entree.append(f"place restante {ctx['espace_obstacle']:.1f} ampl.")
     if entree:
         lignes.append("\n🎯 " + " · ".join(entree))

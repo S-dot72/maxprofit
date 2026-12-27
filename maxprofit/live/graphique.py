@@ -11,6 +11,10 @@ résistance pour savoir quel sera le niveau à atteindre avec la position ». La
 zone tradée est en jaune, le niveau à atteindre en bleu. Les contacts avec la
 zone portent leur numéro, le creux qui l'a créée compris.
 
+Et un troisième, le même jour : « trace les deux niveaux de résistance, d'en
+haut également, celui d'en bas c'est que le nouveau créé par les mouvements du
+marché ». La nouvelle résistance reste en bleu, l'ancienne est en violet.
+
 --- Sans dépendance ----------------------------------------------------------
 
 Le projet n'installe que le strict nécessaire (voir requirements.txt) :
@@ -35,6 +39,7 @@ VERT = (38, 166, 154)
 ROUGE = (239, 83, 80)
 ZONE = (255, 193, 7)
 OBJECTIF = (66, 165, 245)
+ANCIEN = (186, 104, 200)
 BLANC = (225, 228, 235)
 GRIS = (130, 136, 150)
 
@@ -124,14 +129,31 @@ def _prix(v: float) -> str:
     return f"{v:.5f}" if v < 100 else f"{v:.3f}"
 
 
-#: Le niveau à atteindre entre dans l'image s'il ne l'étire pas de plus de
+#: Un niveau à atteindre entre dans l'image s'il ne l'étire pas de plus de
 #: cette part de sa hauteur ; sinon, son prix s'écrit au bord.
 ETIREMENT_MAX = 0.6
+#: Entre deux étiquettes de prix, en pixels : au-dessous, elles se couvrent.
+ECART_ETIQUETTES = 15
+
+
+def _ecarter(hauteurs: Sequence[int], haut: int, bas: int) -> list[int]:
+    """Où écrire les prix : chacun au plus près de son niveau, dans le même
+    ordre qu'eux, entre `haut` et `bas`, sans que deux se couvrent."""
+    ordre = sorted(range(len(hauteurs)), key=lambda k: hauteurs[k])
+    places = [min(max(h, haut), bas) for h in hauteurs]
+    for avant, k in zip(ordre, ordre[1:]):
+        places[k] = max(places[k], places[avant] + ECART_ETIQUETTES)
+    limite = bas
+    for k in reversed(ordre):
+        places[k] = min(places[k], limite)
+        limite = places[k] - ECART_ETIQUETTES
+    return places
 
 
 def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
                  call: bool, objectif: float | None = None,
-                 contacts: Sequence[int] = ()) -> bytes:
+                 contacts: Sequence[int] = (),
+                 ancien: float | None = None) -> bytes:
     """Le PNG des dernières bougies M1, de la zone et de l'entrée.
 
     `bougies` : les bougies vues par la stratégie au signal, la dernière
@@ -139,7 +161,8 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
     demi-largeur), ou `None`. `call` : le sens de l'ordre. `objectif` : le
     niveau à atteindre, la résistance d'un achat ou le support d'une vente.
     `contacts` : l'instant (s) où commence chaque contact avec la zone, dans
-    l'ordre ; ceux d'avant l'image comptent dans la numérotation.
+    l'ordre ; ceux d'avant l'image comptent dans la numérotation. `ancien` :
+    la résistance (ou le support) d'avant, au-delà de l'`objectif`.
     """
     if not bougies:
         raise ValueError("aucune bougie à dessiner")
@@ -149,11 +172,18 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
     if niveau is not None:
         bas, haut = min(bas, niveau - marge), max(haut, niveau + marge)
     ecart = (haut - bas) or abs(haut) * 1e-4 or 1e-4
-    dans_l_image = objectif is not None and \
-        max(objectif - haut, bas - objectif) <= ETIREMENT_MAX * ecart
-    if dans_l_image:
-        bas, haut = min(bas, objectif), max(haut, objectif)
-        ecart = haut - bas
+    # Le plus proche d'abord : l'ancien niveau, plus loin, ne sort pas le
+    # nouveau de l'image. L'étirement se mesure toujours aux bougies.
+    lointains = [(p, c) for p, c in ((objectif, OBJECTIF), (ancien, ANCIEN))
+                 if p is not None]
+    traces = []
+    etirement = ETIREMENT_MAX * ecart
+    plafond, plancher = haut + etirement, bas - etirement
+    for p, c in lointains:
+        if plancher <= p <= plafond:
+            traces.append((p, c))
+            bas, haut = min(bas, p), max(haut, p)
+    ecart = haut - bas or ecart
     bas, haut = bas - 0.08 * ecart, haut + 0.08 * ecart
     zone_h = HAUTEUR - HAUT - BAS
     zone_l = LARGEUR - GAUCHE - DROITE
@@ -164,37 +194,28 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
     pas = zone_l / len(bougies)
     corps_l = max(1, int(pas * 0.6))
 
-    y_objectif = None
-    if objectif is not None:
-        y_objectif = (y_de(objectif) if dans_l_image else
-                      HAUT + 7 if objectif > haut else HAUTEUR - BAS - 7)
-    reserves = [y_de(bougies[-1].close)] + (
-        [y_de(niveau)] if niveau is not None else []) + (
-        [y_objectif] if y_objectif is not None else [])
+    # Les étiquettes de prix, à droite : la zone, les niveaux, l'entrée.
+    entree = bougies[-1].close
+    etiquettes = [(niveau, ZONE, FOND)] if niveau is not None else []
+    etiquettes += [(p, c, FOND) for p, c in lointains]
+    etiquettes.append((entree, VERT if call else ROUGE, BLANC))
+    places = _ecarter([y_de(p) for p, _, _ in etiquettes], HAUT + 7,
+                      HAUTEUR - BAS - 7)
     for k in range(1, 5):                       # grille horizontale
         p = bas + (haut - bas) * k / 5
         toile.hligne(GAUCHE, LARGEUR - DROITE, y_de(p), GRILLE)
-        if all(abs(y_de(p) - r) > 16 for r in reserves):
+        if all(abs(y_de(p) - r) > 16 for r in places):
             toile.texte(LARGEUR - DROITE + 6, y_de(p) - 5, _prix(p), GRIS)
 
     if niveau is not None:                      # la zone
         toile.rect(GAUCHE, y_de(niveau + marge), LARGEUR - DROITE,
                    y_de(niveau - marge), ZONE, alpha=0.22)
         toile.hligne(GAUCHE, LARGEUR - DROITE, y_de(niveau), ZONE)
-        toile.rect(LARGEUR - DROITE + 2, y_de(niveau) - 7, LARGEUR - 2,
-                   y_de(niveau) + 6, ZONE)
-        toile.texte(LARGEUR - DROITE + 6, y_de(niveau) - 5, _prix(niveau),
-                    FOND)
 
-    if y_objectif is not None:                  # le niveau à atteindre
-        if dans_l_image:
-            toile.rect(GAUCHE, y_de(objectif + marge), LARGEUR - DROITE,
-                       y_de(objectif - marge), OBJECTIF, alpha=0.18)
-            toile.hligne(GAUCHE, LARGEUR - DROITE, y_objectif, OBJECTIF)
-        toile.rect(LARGEUR - DROITE + 2, y_objectif - 7, LARGEUR - 2,
-                   y_objectif + 6, OBJECTIF)
-        toile.texte(LARGEUR - DROITE + 6, y_objectif - 5, _prix(objectif),
-                    FOND)
+    for p, c in traces:                         # les niveaux à atteindre
+        toile.rect(GAUCHE, y_de(p + marge), LARGEUR - DROITE,
+                   y_de(p - marge), c, alpha=0.18)
+        toile.hligne(GAUCHE, LARGEUR - DROITE, y_de(p), c)
 
     for n, b in enumerate(bougies):             # les bougies
         x = int(GAUCHE + n * pas + pas / 2)
@@ -226,8 +247,10 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
     y = y_de(derniere.close)
     c = VERT if call else ROUGE
     toile.hligne(GAUCHE, LARGEUR - DROITE, y, BLANC, pointille=6)
-    toile.rect(LARGEUR - DROITE + 2, y - 7, LARGEUR - 2, y + 6, c)
-    toile.texte(LARGEUR - DROITE + 6, y - 5, _prix(derniere.close), BLANC)
+    for (p, fond, encre), place in zip(etiquettes, places):
+        toile.rect(LARGEUR - DROITE + 2, place - 7, LARGEUR - 2, place + 6,
+                   fond)
+        toile.texte(LARGEUR - DROITE + 6, place - 5, _prix(p), encre)
     # La flèche : sous la bougie, pointe en haut, pour un achat ; au-dessus,
     # pointe en bas, pour une vente.
     pointe = (y_de(derniere.low) + 8) if call else (y_de(derniere.high) - 8)
