@@ -16,6 +16,7 @@ from __future__ import annotations
 import statistics
 from typing import Mapping, Sequence
 
+from maxprofit.apprentissage.contacts import mesures_des_contacts
 from maxprofit.core.types import Candle
 
 #: `espace_obstacle` quand aucun sommet (achat) ou creux (vente) confirmé ne
@@ -235,6 +236,10 @@ def contexte(bougies: Sequence[Candle], call: bool,
             clotures = max(c.close for c in quinze) - niveau
         ctx["penetration_meche"] = meches / amplitude
         ctx["penetration_cloture"] = clotures / amplitude
+        # Les contacts vus sur le graphique, et le niveau à atteindre
+        # (demandés le 27/12). Hors de `CARACTERISTIQUES` : les leçons ne les
+        # voient pas.
+        ctx.update(mesures_des_contacts(bougies, call, niveau, amplitude))
     for nom in ("touches", "entrees_deja_offertes"):
         if nom in f:
             ctx[nom] = float(f[nom])

@@ -188,7 +188,10 @@ CONTEXTE_A_L_ENTREE: tuple[str, ...] = (
     "volatilite_relative", "bougies_contre", "corps_signal", "meche_rejet",
     "position_bande", "favorables_15", "rebond_15", "serie_sens",
     "amplitude_serie", "rythme_bougies", "alternances_10", "taille_bougie",
-    "espace_obstacle", "part_parcourue", "depuis_contact")
+    "espace_obstacle", "part_parcourue", "depuis_contact",
+    # Les contacts comptés comme sur l'image, et le niveau à atteindre (27/12).
+    "contact_rang", "contact_precedent_min", "contact_plus_profond",
+    "rebond_sur_chute", "hauteur_zones", "reste_a_atteindre")
 
 #: Minutes suivies après l'entrée pour le MFE/MAE.
 SUIVI_MIN = 15

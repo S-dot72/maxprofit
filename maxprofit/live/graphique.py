@@ -6,6 +6,11 @@ zone tradée en M1 pour chaque ordre ». Elle permet de juger d'un coup d'œil
 ce que le bot a vu — comme la capture AUD/CHF qui a montré une vente prise
 contre l'élan des acheteurs.
 
+Deux niveaux depuis le 27/12 : « ne trace pas un niveau mais deux, supports et
+résistance pour savoir quel sera le niveau à atteindre avec la position ». La
+zone tradée est en jaune, le niveau à atteindre en bleu. Les contacts avec la
+zone portent leur numéro, le creux qui l'a créée compris.
+
 --- Sans dépendance ----------------------------------------------------------
 
 Le projet n'installe que le strict nécessaire (voir requirements.txt) :
@@ -29,6 +34,7 @@ GRILLE = (36, 41, 54)
 VERT = (38, 166, 154)
 ROUGE = (239, 83, 80)
 ZONE = (255, 193, 7)
+OBJECTIF = (66, 165, 245)
 BLANC = (225, 228, 235)
 GRIS = (130, 136, 150)
 
@@ -118,13 +124,22 @@ def _prix(v: float) -> str:
     return f"{v:.5f}" if v < 100 else f"{v:.3f}"
 
 
+#: Le niveau à atteindre entre dans l'image s'il ne l'étire pas de plus de
+#: cette part de sa hauteur ; sinon, son prix s'écrit au bord.
+ETIREMENT_MAX = 0.6
+
+
 def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
-                 call: bool) -> bytes:
+                 call: bool, objectif: float | None = None,
+                 contacts: Sequence[int] = ()) -> bytes:
     """Le PNG des dernières bougies M1, de la zone et de l'entrée.
 
     `bougies` : les bougies vues par la stratégie au signal, la dernière
     étant celle de l'entrée. `niveau`, `marge` : la zone tradée (prix et
-    demi-largeur), ou `None`. `call` : le sens de l'ordre.
+    demi-largeur), ou `None`. `call` : le sens de l'ordre. `objectif` : le
+    niveau à atteindre, la résistance d'un achat ou le support d'une vente.
+    `contacts` : l'instant (s) où commence chaque contact avec la zone, dans
+    l'ordre ; ceux d'avant l'image comptent dans la numérotation.
     """
     if not bougies:
         raise ValueError("aucune bougie à dessiner")
@@ -134,6 +149,11 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
     if niveau is not None:
         bas, haut = min(bas, niveau - marge), max(haut, niveau + marge)
     ecart = (haut - bas) or abs(haut) * 1e-4 or 1e-4
+    dans_l_image = objectif is not None and \
+        max(objectif - haut, bas - objectif) <= ETIREMENT_MAX * ecart
+    if dans_l_image:
+        bas, haut = min(bas, objectif), max(haut, objectif)
+        ecart = haut - bas
     bas, haut = bas - 0.08 * ecart, haut + 0.08 * ecart
     zone_h = HAUTEUR - HAUT - BAS
     zone_l = LARGEUR - GAUCHE - DROITE
@@ -144,8 +164,13 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
     pas = zone_l / len(bougies)
     corps_l = max(1, int(pas * 0.6))
 
+    y_objectif = None
+    if objectif is not None:
+        y_objectif = (y_de(objectif) if dans_l_image else
+                      HAUT + 7 if objectif > haut else HAUTEUR - BAS - 7)
     reserves = [y_de(bougies[-1].close)] + (
-        [y_de(niveau)] if niveau is not None else [])
+        [y_de(niveau)] if niveau is not None else []) + (
+        [y_objectif] if y_objectif is not None else [])
     for k in range(1, 5):                       # grille horizontale
         p = bas + (haut - bas) * k / 5
         toile.hligne(GAUCHE, LARGEUR - DROITE, y_de(p), GRILLE)
@@ -161,6 +186,16 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
         toile.texte(LARGEUR - DROITE + 6, y_de(niveau) - 5, _prix(niveau),
                     FOND)
 
+    if y_objectif is not None:                  # le niveau à atteindre
+        if dans_l_image:
+            toile.rect(GAUCHE, y_de(objectif + marge), LARGEUR - DROITE,
+                       y_de(objectif - marge), OBJECTIF, alpha=0.18)
+            toile.hligne(GAUCHE, LARGEUR - DROITE, y_objectif, OBJECTIF)
+        toile.rect(LARGEUR - DROITE + 2, y_objectif - 7, LARGEUR - 2,
+                   y_objectif + 6, OBJECTIF)
+        toile.texte(LARGEUR - DROITE + 6, y_objectif - 5, _prix(objectif),
+                    FOND)
+
     for n, b in enumerate(bougies):             # les bougies
         x = int(GAUCHE + n * pas + pas / 2)
         c = VERT if b.close >= b.open else ROUGE
@@ -170,6 +205,21 @@ def graphique_m1(bougies: Sequence, niveau: float | None, marge: float,
         if n % 15 == 0:                          # heure UTC
             heure = datetime.fromtimestamp(b.ts_sec, timezone.utc)
             toile.texte(x - 18, HAUTEUR - BAS + 10, f"{heure:%H:%M}", GRIS)
+
+    # Les contacts, numérotés juste au-delà de leur bougie : sous un support,
+    # au-dessus d'une résistance. À gauche de la flèche s'il la touche.
+    rangs = {b.ts_sec: n for n, b in enumerate(bougies)}
+    for rang, ts in enumerate(contacts, 1):
+        n = rangs.get(ts)
+        if n is None:
+            continue
+        proches = bougies[n:n + 3]
+        y = (y_de(min(b.low for b in proches)) + 8 if call
+             else y_de(max(b.high for b in proches)) - 23)
+        x = int(GAUCHE + n * pas + pas / 2) - (
+            22 if n >= len(bougies) - 2 else 4)
+        toile.texte(x, min(max(y, HAUT), HAUTEUR - BAS - 16), str(rang), ZONE,
+                    echelle=3)
 
     derniere = bougies[-1]                       # l'entrée
     x = int(GAUCHE + (len(bougies) - 1) * pas + pas / 2)
