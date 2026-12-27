@@ -227,3 +227,84 @@ def test_le_rejeu_note_quand_la_confirmation_arrive():
     plate = [_b(i, 1.1001, 1.1000) for i in range(20)]
     assert _confirmation_m1(plate, 0, True, {b.ts_sec: b.close for b in plate},
                             900)["attente_confirmation"] == 0.0
+
+
+# --- l'englobante du mode strict (27/12) ------------------------------------
+
+def test_l_englobante_avale_le_corps_de_la_precedente():
+    from maxprofit.live.plan_demo import englobante_m1
+    rouge = _b(0, 1.1004, 1.1001)
+    assert englobante_m1(True, _b(1, 1.1000, 1.1006), rouge)
+    assert not englobante_m1(True, _b(1, 1.1002, 1.1006), rouge), \
+        "ouvre au-dessus de la clôture rouge : n'avale pas son corps"
+    assert not englobante_m1(True, _b(1, 1.1001, 1.1004), rouge), \
+        "corps égal : pas strictement plus grand"
+    assert not englobante_m1(True, _b(1, 1.1000, 1.1006),
+                             _b(0, 1.1001, 1.1004)), "précédente verte"
+    assert englobante_m1(False, _b(1, 1.1005, 1.0999),
+                         _b(0, 1.1001, 1.1004))
+
+
+def _strict(c, actif=True):
+    c._renfort_actif = actif
+    return c
+
+
+def test_en_mode_strict_le_signal_attend_une_englobante_jusqu_a_3_bougies(
+        course):
+    c = _strict(course("suivante"))
+    descente = [_b(i, 1.1060 - 0.0005 * i, 1.1055 - 0.0005 * i)
+                for i in range(80)]
+    signal_ = descente[-1]
+    assert c._confirmer_en_m1("EURUSD_otc", _signal(79), descente,
+                              _vue(79)) is None
+    # 1re bougie : un retournement qui suffirait hors du mode strict, mais
+    # pas une englobante (la bougie du signal est rouge, corps de 5 points).
+    b1 = _b(80, signal_.close, signal_.close + 0.0004,
+            haut=signal_.high + 0.0001)
+    assert c._confirmer_en_m1("EURUSD_otc", None, descente + [b1],
+                              _vue(80)) is None
+    assert "EURUSD_otc" in c._en_attente, "toujours dans la fenêtre"
+    b2 = _b(81, b1.close, b1.close - 0.0003)        # rouge
+    assert c._confirmer_en_m1("EURUSD_otc", None, descente + [b1, b2],
+                              _vue(81)) is None
+    b3 = _b(82, b2.close - 0.0001, b1.close + 0.0002)   # avale b2
+    joue = c._confirmer_en_m1("EURUSD_otc", None, descente + [b1, b2, b3],
+                              _vue(82))
+    assert joue is not None and "englobante M1 n°3" in joue.reason
+    assert c._entree_englobante
+
+
+def test_en_mode_strict_rien_au_dela_de_3_bougies(course):
+    c = _strict(course("suivante"))
+    base = [_b(i, 1.1060 - 0.0005 * i, 1.1055 - 0.0005 * i)
+            for i in range(80)]
+    c._confirmer_en_m1("EURUSD_otc", _signal(79), base, _vue(79))
+    serie = list(base)
+    for i in range(80, 84):
+        serie.append(_b(i, serie[-1].close, serie[-1].close - 0.0002))
+        assert c._confirmer_en_m1("EURUSD_otc", None, serie, _vue(i)) is None
+    assert c._en_attente == {}, "abandonné après la 3e bougie"
+
+
+def test_hors_du_mode_strict_le_retournement_reste_la_regle(course):
+    c = _strict(course("suivante"), actif=False)
+    signal_ = _b(0, 1.1003, 1.1001, haut=1.1004, bas=1.0999)
+    c._confirmer_en_m1("EURUSD_otc", _signal(0), [signal_], _vue(0))
+    joue = c._confirmer_en_m1("EURUSD_otc", None,
+                              [signal_, _b(1, 1.1001, 1.1007)], _vue(1))
+    assert joue is not None and "englobante" not in joue.reason
+    assert not c._entree_englobante
+
+
+def test_en_mode_strict_une_cassure_m1_n_attend_meme_pas(course):
+    from test_mode_strict import VAGUE, _doji
+    c = _strict(course("suivante"))
+    assert c._confirmer_en_m1("EURUSD_otc", _signal(0), _doji(VAGUE),
+                              _vue(0)) is None
+    assert c._en_attente == {}
+    assert c.etat.activite_depuis(48)["strict_cassure"] == 1
+    # Hors du mode strict, la même cassure attend sa bougie comme avant.
+    c._renfort_actif = False
+    c._confirmer_en_m1("EURUSD_otc", _signal(0), _doji(VAGUE), _vue(0))
+    assert "EURUSD_otc" in c._en_attente
