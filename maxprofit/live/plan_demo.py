@@ -395,6 +395,12 @@ def mode_strict_actif(maintenant: float | None = None) -> bool:
 #: palier (`palier_strict`) et les signaux qu'il écarte.
 MODE_STRICT_HEURE: tuple[str, ...] = ("heure_evitee", "contre_heure")
 MODE_STRICT_ELAN_30M = -3.31
+#: Ajouté au 1er palier le 27/12 (« Fais ce qu'il faut ») : la cassure M1,
+#: la touche passe sous le dernier creux d'une minute et clôture au-delà
+#: (`apprentissage.contexte.cassure_m1`). Seul critère du 27/12 confirmé hors
+#: échantillon : 47,7 % contre 53,7 % (06-27/12) ; après 2 pertes, sur nos
+#: ordres, 46,2 % contre 56,0 %. Écarte environ un signal sur deux.
+MODE_STRICT_CASSURE_M1 = "cassure_m1"
 MODE_STRICT_CONTACTS_APRES_PERTES = 3
 #: Les signaux écartés gardés avec l'état de la course, pour /strict.
 STRICT_ECARTES_MAX = 400
@@ -431,6 +437,8 @@ def motifs_du_mode_strict(ctx, pertes: int,
     elan = ctx.get("elan_30m")
     if elan is not None and elan < MODE_STRICT_ELAN_30M:
         motifs.append("elan_30m")
+    if ctx.get(MODE_STRICT_CASSURE_M1) == 1.0:
+        motifs.append(MODE_STRICT_CASSURE_M1)
     precedent = ctx.get("contact_precedent_min")
     if pertes >= MODE_STRICT_CONTACTS_APRES_PERTES and (
             # Rang 1 : le prix n'a pas quitté la zone depuis qu'elle existe.
@@ -450,7 +458,8 @@ def texte_de_ce_que_le_mode_strict_evite(marques: tuple[str, ...]) -> str:
     noms = dict(MARQUES)
     return ", ".join(
         [noms.get(m, m) for m in dict.fromkeys((*MODE_STRICT_HEURE, *marques))]
-        + [f"élan 30 min contre le trade (sous {MODE_STRICT_ELAN_30M:.2f})"])
+        + [f"élan 30 min contre le trade (sous {MODE_STRICT_ELAN_30M:.2f})",
+           "cassure M1"])
 
 
 def ordres_que_le_mode_strict_laisse(contextes, marques: tuple[str, ...]
@@ -4769,6 +4778,8 @@ def strict(course, ouvrir=None) -> str:
         evite_ensuite=ZONE_DEJA_TOUCHEE,
         laisse=ordres_que_le_mode_strict_laisse(contextes, marques),
         libelles={**dict(MARQUES), "elan_30m": "Élan 30 min contre le trade",
+                  "cassure_m1": "Cassure M1 (creux d'une minute cassé, "
+                                "clôture au-delà)",
                   "contact_vu": "Zone déjà touchée (90 min)",
                   "contact": "Ancien compteur de contacts (avant le 27/12)"})
 
