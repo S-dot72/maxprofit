@@ -67,7 +67,9 @@
     "classes": "distance de l'entrée à la nouvelle résistance, en amplitudes : moins de 1,7 ; de 1,7 à 2,5 ; de 2,5 à 4 ; 4 et plus ; aucune",
     "mesure": "part des contacts qui touchent la nouvelle résistance avant chaque échéance, et taux de gain à chaque échéance",
     "adaptee": "15 minutes jusqu'à 1,7 amplitude, 30 minutes jusqu'à 2,5, 60 minutes au-delà ou sans résistance : le temps qu'il faut à une marche au hasard pour une chance sur deux de toucher (15, 31 et 77 minutes à 1,7, 2,5 et 4 amplitudes)",
-    "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, et l'échéance adaptée ; Benjamini-Hochberg à 10 % sur les deux"
+    "courte": "5 minutes jusqu'à 1,7 amplitude, 10 minutes jusqu'à 2,5 ; au-delà ou sans résistance, 15 minutes comme aujourd'hui : ces contacts-là n'entrent pas dans l'épreuve",
+    "origine_de_la_courte": "ajoutée le 27/12 devant un trade montré par l'utilisateur, avant d'avoir lu le moindre résultat réel : « le temps d'expiration devait être plus court vu la proximité de la résistance par rapport au point d'entrée du trade » ; le prix y faisait le trajet entre les deux niveaux en 3 à 6 minutes",
+    "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, l'échéance adaptée, et l'échéance courte ; Benjamini-Hochberg à 10 % sur les trois. Les contacts de l'échéance courte sont aussi comptés à 15 minutes, pour comparer"
   },
   "interdits": [
     "lecture seule : aucune écriture en base, sortie en CSV seulement",

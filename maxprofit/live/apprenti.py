@@ -459,8 +459,9 @@ def _simulations(exemples, echeance_sec, seuil_contre_heure, autres) -> dict:
 def _mesure_tout(apprentissage) -> bool:
     """Faux si l'apprentissage date d'avant une caractéristique ajoutée
     depuis : il est alors refait au démarrage, pas dans vingt-quatre heures."""
-    if getattr(apprentissage, "suspects", None) is None:
-        return False                    # appris avant les cas soupçonnés
+    if any(getattr(apprentissage, cle, None) is None
+           for cle in ("suspects", "par_distance")):
+        return False         # appris avant ces deux comptes (27/12)
     vues = {s.tranche.caracteristique for s in apprentissage.statistiques}
     return {"elan_30m", "mouvement_heure", "penetration_meche"} <= vues
 

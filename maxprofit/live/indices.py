@@ -34,6 +34,7 @@ from itertools import repeat
 from statistics import fmean
 from typing import Any
 
+from maxprofit.apprentissage import distance
 from maxprofit.apprentissage import etude_micro as em
 from maxprofit.apprentissage import passe
 from maxprofit.apprentissage.contexte import cassure_m1
@@ -115,7 +116,9 @@ PARAMETRES: dict[str, Any] = json.loads(r"""
     "classes": "distance de l'entrée à la nouvelle résistance, en amplitudes : moins de 1,7 ; de 1,7 à 2,5 ; de 2,5 à 4 ; 4 et plus ; aucune",
     "mesure": "part des contacts qui touchent la nouvelle résistance avant chaque échéance, et taux de gain à chaque échéance",
     "adaptee": "15 minutes jusqu'à 1,7 amplitude, 30 minutes jusqu'à 2,5, 60 minutes au-delà ou sans résistance : le temps qu'il faut à une marche au hasard pour une chance sur deux de toucher (15, 31 et 77 minutes à 1,7, 2,5 et 4 amplitudes)",
-    "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, et l'échéance adaptée ; Benjamini-Hochberg à 10 % sur les deux"
+    "courte": "5 minutes jusqu'à 1,7 amplitude, 10 minutes jusqu'à 2,5 ; au-delà ou sans résistance, 15 minutes comme aujourd'hui : ces contacts-là n'entrent pas dans l'épreuve",
+    "origine_de_la_courte": "ajoutée le 27/12 devant un trade montré par l'utilisateur, avant d'avoir lu le moindre résultat réel : « le temps d'expiration devait être plus court vu la proximité de la résistance par rapport au point d'entrée du trade » ; le prix y faisait le trajet entre les deux niveaux en 3 à 6 minutes",
+    "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, l'échéance adaptée, et l'échéance courte ; Benjamini-Hochberg à 10 % sur les trois. Les contacts de l'échéance courte sont aussi comptés à 15 minutes, pour comparer"
   },
   "interdits": [
     "lecture seule : aucune écriture en base, sortie en CSV seulement",
@@ -125,7 +128,7 @@ PARAMETRES: dict[str, Any] = json.loads(r"""
   ]
 }
 """)
-EMPREINTE = "2d2dd6d409c473d8ba9ad10d025b367edead79004bab3eac4059ba5944718916"
+EMPREINTE = "6501a1b45fac9ff7975596eb50bcb5435a4bf4f582945d478462c17c94d3a9b2"
 
 DEBUT = en._instant(PARAMETRES["donnees"]["debut_utc"])
 ECHEANCES: tuple[int, ...] = tuple(PARAMETRES["echeances"]["minutes"])
@@ -140,11 +143,11 @@ PLIS, PENALITES = 5, (0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
 VOISINS, BIBLIOTHEQUE = 50, 6000
 MOITIE_MIN = 300
 INDICES_MONTRES = 8
-#: (distance maximale à la nouvelle résistance, échéance adaptée), et le nom.
-CLASSES: tuple[tuple[float, int, str], ...] = (
-    (1.7, 15, "moins de 1,7 ampl."), (2.5, 30, "1,7 à 2,5"),
-    (4.0, 60, "2,5 à 4"), (math.inf, 60, "4 et plus"))
-TOUTES, SANS_RESISTANCE = "toutes", "aucune"
+#: (distance maximale à la nouvelle résistance, nom, échéance courte), les
+#: mêmes que /echeances ; puis l'échéance adaptée de chaque classe.
+CLASSES = distance.CLASSES
+ADAPTEES: tuple[int, ...] = (15, 30, 60, 60)
+TOUTES, SANS_RESISTANCE = "toutes", distance.AUCUNE
 
 #: Les mesures que `passe` ne lit pas : la bougie du signal et celle d'entrée
 #: vues par le mode strict, puis celles qui croisent toutes les paires.
@@ -702,12 +705,20 @@ def classe(c: Cas) -> int | None:
     """Le rang de sa classe de distance ; `None` sans nouvelle résistance."""
     d = c.mesure("reste_a_atteindre")
     return None if d != d else next(
-        k for k, (jusqu_a, _, _) in enumerate(CLASSES) if d < jusqu_a)
+        k for k, (jusqu_a, *_) in enumerate(CLASSES) if d < jusqu_a)
 
 
 def adaptee(c: Cas) -> int:
     k = classe(c)
-    return CLASSES[-1 if k is None else k][1]
+    return ADAPTEES[-1 if k is None else k]
+
+
+def courte(c: Cas) -> int | None:
+    """5 ou 10 minutes quand la nouvelle résistance est proche ; `None` quand
+    l'échéance courte laisse les 15 minutes."""
+    k = classe(c)
+    minutes = 15 if k is None else CLASSES[k][2] // 60
+    return minutes if minutes < 15 else None
 
 
 def part_touchee(cas: Sequence[Cas], minutes: int) -> float | None:
@@ -724,8 +735,8 @@ def echeances(avant: Sequence[Cas], apres: Sequence[Cas]) -> dict[str, Any]:
     table = []
     for nom, choix in (
             (TOUTES, tous),
-            *((c[2], [x for x in tous if classe(x) == k])
-              for k, c in enumerate(CLASSES)),
+            *((nom, [x for x in tous if classe(x) == k])
+              for k, (_, nom, _) in enumerate(CLASSES)),
             (SANS_RESISTANCE, [x for x in tous if classe(x) is None])):
         for q, minutes in enumerate(ECHEANCES):
             table.append({
@@ -736,11 +747,14 @@ def echeances(avant: Sequence[Cas], apres: Sequence[Cas]) -> dict[str, Any]:
                  for q in range(len(ECHEANCES))]
     choisie = premieres.index(max(premieres))
     rangs = {m: q for q, m in enumerate(ECHEANCES)}
+    proches = [c for c in apres if courte(c)]
     epreuves = {
         "choisie": eprouver(apres, lambda c: c.nets[choisie]),
-        "adaptee": eprouver(apres, lambda c: c.nets[rangs[adaptee(c)]])}
+        "adaptee": eprouver(apres, lambda c: c.nets[rangs[adaptee(c)]]),
+        "courte": eprouver(proches, lambda c: c.nets[rangs[courte(c)]])}
     juger(epreuves)
-    return {"table": table, "minutes": ECHEANCES[choisie], **epreuves}
+    return {"table": table, "minutes": ECHEANCES[choisie], **epreuves,
+            "courte_a_15": eprouver(proches, lambda c: c.nets[QUINZE])}
 
 
 def mode_strict(cas: Sequence[Cas]) -> dict[str, dict[str, Any]]:
@@ -941,23 +955,24 @@ def _epreuve(e: Mapping[str, Any]) -> str:
 
 def _table_des_echeances(table: Sequence[Mapping[str, Any]]) -> str:
     """Par distance de la nouvelle résistance : la part des contacts qui la
-    touchent, et la part gagnée, à 15, 30 et 60 minutes."""
-    lignes = [f"{'distance':<18} {'touchée':^11}  {'gagné':^14}",
-              f"{'(amplitudes)':<18} {'15  30  60':>11}  {'15   30   60':>14}"]
+    touchent avant chaque échéance, puis la part gagnée à chacune."""
+    minutes = (5, 10, 15, 30, 60)
     par_nom: dict[str, dict[int, Mapping[str, Any]]] = defaultdict(dict)
     for l in table:
         par_nom[l["distance"]][l["minutes"]] = l
 
-    def cent(x: float | None, chiffres: int = 0) -> str:
-        return "—" if x is None else _fr(100 * x, chiffres)
-    for nom, l in par_nom.items():
-        if l[15]["contacts"]:
-            touchee = " ".join(f"{cent(l[m]['touchee']):>3}"
-                               for m in (15, 30, 60))
-            gagne = " ".join(f"{cent(l[m]['taux'], 1):>4}"
-                             for m in (15, 30, 60))
-            lignes.append(f"{nom:<18} {touchee}  {gagne}")
-    return "<pre>" + "\n".join(lignes) + "</pre>"
+    def bloc(titre: str, quoi: str, chiffres: int, noms) -> list[str]:
+        large = 4 + (chiffres > 0)
+
+        def cent(x: float | None) -> str:
+            return ("—" if x is None else _fr(100 * x, chiffres)).rjust(large)
+        return [f"{titre:<13}" + "".join(f"{m:>{large}}" for m in minutes)
+                + " min"] + [
+            f"{nom:<13}" + "".join(cent(l[m][quoi]) for m in minutes)
+            for nom, l in par_nom.items() if nom in noms and l[15]["contacts"]]
+    return "<pre>" + "\n".join([
+        *bloc("touchée en", "touchee", 0, set(par_nom) - {SANS_RESISTANCE}),
+        "", *bloc("gagnés à", "taux", 1, par_nom)]) + "</pre>"
 
 
 def texte(r: Mapping[str, Any] | None, cas: Sequence[Cas],
@@ -1037,12 +1052,16 @@ def _resultats(r: Mapping[str, Any], cas: Sequence[Cas]) -> list[str]:
         f"{_epreuve(strict['contre'])}",
         f"• pour comparer, l'entrée normale : {_epreuve(r['joues'])}",
         "",
-        "<b>3. L'échéance pour atteindre la nouvelle résistance</b>, en % :",
+        "<b>3. L'échéance selon la distance de la nouvelle résistance</b> "
+        "(en amplitudes), en % :",
         _table_des_echeances(ech["table"]),
-        f"• {ech['minutes']} min, la meilleure de la première moitié : "
-        f"{_epreuve(ech['choisie'])} dans la seconde",
-        "• 15, 30 ou 60 min selon la distance (moins de 1,7 ; 2,5 ; "
-        f"au-delà) : {_epreuve(ech['adaptee'])}",
+        "• plus court quand elle est proche (5 min sous 1,7 ; 10 min jusqu'à "
+        f"2,5) : {_epreuve(ech['courte'])} ; les mêmes à 15 min : "
+        f"{_pct(ech['courte_a_15']['taux'])}",
+        "• plus long quand elle est loin (15 min sous 1,7 ; 30 min jusqu'à "
+        f"2,5 ; 60 au-delà) : {_epreuve(ech['adaptee'])}",
+        f"• {ech['minutes']} min pour tous, la meilleure de la première "
+        f"moitié : {_epreuve(ech['choisie'])}",
         "",
         "Rien n'est appliqué à la course : ce qui est confirmé (✅) se "
         "revérifie sur les jours qui viennent, et c'est vous qui décidez."]

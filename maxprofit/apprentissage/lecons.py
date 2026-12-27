@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Mapping, Sequence
 
+from maxprofit.apprentissage import distance
 from maxprofit.apprentissage.contexte import (CARACTERISTIQUES,
                                               EN_OBSERVATION, LIBELLES)
 from maxprofit.apprentissage.suspects import compter
@@ -276,6 +277,9 @@ class Apprentissage:
     par_rang: Mapping[int, tuple[int, int]] | None = None
     #: {cas soupçonné: (avec, gagnés, sans, gagnés)} (`apprentissage.suspects`).
     suspects: Mapping[str, tuple[int, int, int, int]] | None = None
+    #: {distance de la nouvelle résistance: gagnés à 5, 10 et 15 min}
+    #: (`apprentissage.distance`).
+    par_distance: Mapping[str, distance.Compte] | None = None
 
     # --- ce que la course demande ------------------------------------------
 
@@ -493,6 +497,9 @@ class Apprentissage:
                          {str(k): list(v) for k, v in self.par_rang.items()}),
             "suspects": (None if self.suspects is None else
                          {k: list(v) for k, v in self.suspects.items()}),
+            "par_distance": (None if self.par_distance is None else
+                             {k: list(v)
+                              for k, v in self.par_distance.items()}),
         }
 
     @classmethod
@@ -522,7 +529,10 @@ class Apprentissage:
                        for k, v in d["par_rang"].items()}),
             suspects=(None if d.get("suspects") is None else
                       {str(k): tuple(int(x) for x in v)
-                       for k, v in d["suspects"].items()}))
+                       for k, v in d["suspects"].items()}),
+            par_distance=(None if d.get("par_distance") is None else
+                          {str(k): tuple(int(x) for x in v)
+                           for k, v in d["par_distance"].items()}))
 
 
 def _statistiques(exemples: Sequence[Exemple]) -> tuple[StatTranche, ...]:
@@ -585,12 +595,14 @@ def apprendre(exemples: Sequence[Exemple]) -> Apprentissage:
     tries = sorted(exemples, key=lambda e: e.ts_sec)
     if not tries:
         return Apprentissage(note="Aucun signal rejoué.", par_rang={},
-                             suspects={})
+                             suspects={}, par_distance={})
     base = dict(n=len(tries), taux=_taux(tries), debut_sec=tries[0].ts_sec,
                 fin_sec=tries[-1].ts_sec, statistiques=_statistiques(tries),
                 echeances=_comparer_echeances(tries),
                 par_paire=_par_paire(tries), par_rang=_par_rang(tries),
-                suspects=compter((e.contexte, e.gagne) for e in tries))
+                suspects=compter((e.contexte, e.gagne) for e in tries),
+                par_distance=distance.compter((e.contexte, e.issues)
+                                              for e in tries))
     if len(tries) < N_MIN_EXEMPLES:
         return Apprentissage(**base, note=(
             f"Seulement {len(tries)} signaux : il en faut {N_MIN_EXEMPLES} "

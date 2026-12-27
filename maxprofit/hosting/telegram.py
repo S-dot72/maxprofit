@@ -296,7 +296,7 @@ COMMANDES = [
     ("recaler", "Aligner le solde du plan sur celui du broker, même campagne (admin)"),
     ("classement", "Les N meilleures paires à coller dans PAIRES_FIXES ; « épinglées » ou une liste de paires : part du temps au payout maximum"),
     ("stockage", "Place occupée, croissance, répétitions des payouts"),
-    ("echeances", "Taux de réussite à 5, 10 et 15 min comparés"),
+    ("echeances", "5, 10 ou 15 min, selon la distance de la résistance"),
     ("laboratoire", "Variantes de la stratégie jugées sur des jours jamais vus"),
     ("experiences", "La référence jouée face à une variable à la fois"),
     ("audit", "Fiche de chaque signal rejoué, et d'où viennent les pertes"),
@@ -779,6 +779,9 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
             if self._echeances is None:
                 await self.client.envoyer(chat, "Course indisponible.", CLAVIER)
             else:
+                await self.client.envoyer(
+                    chat, "⏱ Je relis les bougies de chaque ordre, une à deux "
+                    "minutes…", CLAVIER)
                 await self.client.envoyer(chat, await self._echeances(),
                                           CLAVIER)
         elif texte.startswith("/stockage"):
