@@ -64,7 +64,7 @@ from datetime import datetime, timezone
 
 from maxprofit.apprentissage.contacts import (
     AncienNiveau, ancien_niveau, contacts, niveau_a_atteindre)
-from maxprofit.apprentissage.contexte import FENETRE, cassure_m1
+from maxprofit.apprentissage.contexte import FENETRE, cassure_m1, marche_coince
 from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
 from maxprofit.apprentissage.suspects import CONTACT_VISIBLE_MIN
@@ -1322,6 +1322,9 @@ class CoursePlanDemo:
         #: Le dernier signal confirmé l'a-t-il été par une englobante du
         #: mode strict (`STRICT_ENGLOBANTE_BOUGIES`) ?
         self._entree_englobante = False
+        #: La bougie du signal initial quand une confirmation l'a joué plus
+        #: tard (le « marché coincé » se mesure sur elle, comme au rejeu).
+        self._bougie_du_signal = None
         #: Les bougies vues au signal joué, pour l'image de l'ordre.
         self._bougies_du_signal: list = []
         #: Pour l'image : le début de chaque contact avec la zone, et le
@@ -1750,6 +1753,12 @@ class CoursePlanDemo:
                 signal.direction is Direction.CALL, derniere, bougies[-2]))
         if self._entree_englobante:
             ctx["entree_englobante"] = 1.0
+        # En observation (27/12, vidéos) : le « marché coincé » sur les 4
+        # bougies finissant à celle du signal initial ; jamais appliqué.
+        fin = (self._bougie_du_signal or derniere).ts_sec
+        coince = marche_coince([b for b in bougies if b.ts_sec <= fin])
+        if coince is not None:
+            ctx["marche_coince"] = coince
         if self._contre_l_heure_en_cours(paire, signal, ctx):
             if "contre_heure" in FILTRES_MARQUES:
                 ctx["marque_contre_heure"] = 1.0
@@ -1938,6 +1947,7 @@ class CoursePlanDemo:
 
         Rend le signal à jouer maintenant, ou `None`.
         """
+        self._bougie_du_signal = None
         if self.confirmation_m1 == "0":
             return signal
         der = bougies[-1]
@@ -1978,6 +1988,7 @@ class CoursePlanDemo:
                                      f" ; confirmé par la bougie M1 n°{ecart}"
                                      f" après le signal"))
                 self._entree_englobante = strict
+                self._bougie_du_signal = bougie_du_signal
                 self.etat.noter("confirmes")
             elif 1 <= ecart < fenetre and signal is None:
                 # Encore dans la fenêtre : on attend la bougie suivante.
