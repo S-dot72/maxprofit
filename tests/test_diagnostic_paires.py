@@ -166,3 +166,38 @@ def test_le_diagnostic_de_l_etat_ne_fait_jamais_tomber_etat():
         paires_collectees=("A_otc",)))
     assert "A_otc" in _diagnostic_des_paires(
         course, SimpleNamespace(dernier_demarrage_ts=None))
+
+
+def test_une_paire_que_la_course_ecarte_se_voit():
+    """BTCUSD_otc était « ACTIVE » sans jamais donner un signal : une bougie
+    médiane de 0,0006 %, 36 fois sous la tolérance de la stratégie."""
+    def bougies(paire, amplitude_pct, n=300):
+        return [Candle(pair=paire, tf_sec=60, ts_sec=T + 60 * m, open=1.0,
+                       high=1.0 + amplitude_pct / 100, low=1.0, close=1.0,
+                       tick_count=60, complete=True)
+                for m in range(300 - n, 300)]
+    cache = {"EURUSD_otc": bougies("EURUSD_otc", 0.03),
+             "BTCUSD_otc": bougies("BTCUSD_otc", 0.0006),
+             "ETHUSD_otc": bougies("ETHUSD_otc", 0.0006, 59)}
+    course = SimpleNamespace(
+        _cache_bougies=cache, paires_collectees=tuple(cache),
+        strategie=SimpleNamespace(p=SimpleNamespace(
+            lookback=300, fenetre_pique=12, tolerance_pct=0.02)))
+    lignes = {l.split()[1]: l for l in dp.depuis_la_course(
+        course, maintenant=FIN + 20).splitlines() if "_otc" in l}
+    assert "⛔ pas jouée" in lignes["BTCUSD_otc"]
+    assert "⛔" not in lignes["EURUSD_otc"]
+    assert "⛔" not in lignes["ETHUSD_otc"], "moins d'une heure : on ne sait pas"
+    course.strategie.p.tolerance_pct = 0.0004
+    assert "⛔" not in dp.depuis_la_course(course, maintenant=FIN + 20) \
+        .split("BTCUSD_otc")[1].splitlines()[0], "la tolérance de la course"
+
+
+def test_hors_echelle_se_juge_heure_par_heure():
+    def bougies(amplitudes):
+        return [SimpleNamespace(high=1.0 + a / 100, low=1.0, close=1.0)
+                for a in amplitudes for _ in range(60)]
+    assert dp.hors_echelle(bougies([0.0006, 0.0006, 0.03]))
+    assert not dp.hors_echelle(bougies([0.0006, 0.03]))
+    assert not dp.hors_echelle(bougies([0.0006])[:59])
+    assert not dp.hors_echelle([])

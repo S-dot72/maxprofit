@@ -280,6 +280,7 @@ def test_les_paires_sont_jugees_sur_les_signaux_confirmes(tmp_path,
     a = course.etat.apprentissage
     n_confirmes = a.par_paire.get("EURUSD_otc", (0, 0))[0]
     assert 0 < n_confirmes == a.n, "on apprend sur les entrées confirmées"
+    assert a.par_distance is not None
     assert a.laboratoire["paires_jugees_sur"] == "suivante"
     assert "experiences" in a.laboratoire
     assert mod._avec_zone_confirmee(a.laboratoire)
@@ -481,7 +482,7 @@ def test_l_apprentissage_d_avant_la_penetration_est_refait_au_demarrage():
     from maxprofit.live.apprenti import _mesure_tout
 
     def avec(*noms):
-        return SimpleNamespace(suspects={}, statistiques=tuple(
+        return SimpleNamespace(suspects={}, par_distance={}, statistiques=tuple(
             StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in noms))
     assert not _mesure_tout(avec("elan_30m", "mouvement_heure"))
     assert _mesure_tout(avec("elan_30m", "mouvement_heure",
@@ -538,7 +539,9 @@ def test_un_apprentissage_d_avant_les_cas_soupconnes_est_refait():
     stats = tuple(StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in
                   ("elan_30m", "mouvement_heure", "penetration_meche"))
     assert not _mesure_tout(SimpleNamespace(statistiques=stats, suspects=None))
-    assert _mesure_tout(SimpleNamespace(statistiques=stats, suspects={}))
+    assert not _mesure_tout(SimpleNamespace(statistiques=stats, suspects={}))
+    assert _mesure_tout(SimpleNamespace(statistiques=stats, suspects={},
+                                        par_distance={}))
 
 
 def test_le_bilan_donne_le_taux_reel_par_contact():

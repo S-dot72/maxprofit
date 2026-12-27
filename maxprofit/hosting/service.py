@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import logging
 import os
 import signal
@@ -47,6 +48,7 @@ from maxprofit.core.config import charger_env_local
 from maxprofit.core.errors import BotError
 from maxprofit.hosting.health import EtatCollecte, start_http_server
 from maxprofit.hosting.operateurs import Annuaire, DepotBase, chemin_annuaire
+from maxprofit.hosting import remplacement
 from maxprofit.hosting import version as version_deployee
 from maxprofit.store import postgres
 from maxprofit.collect.pocketoption import resoudre_ssid
@@ -359,9 +361,6 @@ async def _servir(args) -> int:
     log.info("%s", version_deployee.resume())
     log.info("Base : %s", cfg.db)
     log.info("Paires souscrites au maximum : %d", cfg.max_paires)
-    if cfg.paires_fixes:
-        log.info("Paires épinglées (séries continues) : %s",
-                 ", ".join(cfg.paires_fixes))
     if not postgres.configure():
         log.info("Synchronisation Turso : toutes les %d s", cfg.sync_sec)
     log.info("Ticks bruts : %s", "enregistrés" if cfg.stocker_ticks
@@ -372,6 +371,14 @@ async def _servir(args) -> int:
     def _ouvrir_en_ecriture():
         from maxprofit.store.db import open_read_write
         return open_read_write(cfg.db, reparer=False)
+
+    # Avant que quiconque lise la liste : BTCUSD_otc y cède sa place.
+    echange = await remplacement.au_demarrage(cfg.paires_fixes,
+                                              _ouvrir_en_ecriture)
+    cfg = dataclasses.replace(cfg, paires_fixes=echange.paires)
+    if cfg.paires_fixes:
+        log.info("Paires épinglées (séries continues) : %s",
+                 ", ".join(cfg.paires_fixes))
 
     campagne_env = os.environ.get("PLAN_CAMPAGNE", "plan-demo-v2")
     pilote = Pilote(_ouvrir_en_ecriture, lambda: _course.get("sup"),
@@ -397,7 +404,8 @@ async def _servir(args) -> int:
             bot._etat = lambda: _resume(superviseur, etat_collecte,
                                         _course.get("sup"), rotation)
             bot._installer_jeton = superviseur.installer_jeton
-            bot._paires = lambda: _paires(superviseur, cfg.db)
+            bot._paires = lambda: _paires(superviseur, cfg.db,
+                                          echange.remplacantes)
             bot._diagnostic = lambda: _diagnostic(superviseur)
             bot._rapatrier = lambda argument: asyncio.to_thread(
                 rapatrier, getattr(_course.get("sup"), "_course", None),
@@ -581,6 +589,8 @@ async def _servir(args) -> int:
                 rester_eveille(http, adresse), name="eveil"))
         if bot is not None:
             await bot.alerter("🟢 <b>Collecte démarrée</b>")
+            for annonce in echange.annonces:
+                await bot.alerter(annonce)
             if rotation is not None and rotation.message_de_demarrage():
                 await bot.alerter(rotation.message_de_demarrage())
             if rotation is not None and rotation.releve is None:
@@ -1730,13 +1740,16 @@ def _pourquoi_absentes(collecteur, souscrites, etats) -> list[str]:
     return lignes
 
 
-async def _paires(superviseur: Superviseur, chemin=None) -> str:
+async def _paires(superviseur: Superviseur, chemin=None,
+                  remplacantes=None) -> str:
     """Ce à quoi la collecte est réellement abonnée.
 
     Répond à la question qu'aucun compteur global ne tranche : le collecteur
     tourne peut-être, mais suit-il les bonnes paires ? Le week-end, seules les
     paires OTC cotent, et le seuil de payout peut n'en laisser aucune. Les
     paires épinglées absentes sont listées avec leur dernier relevé.
+    `remplacantes` : {paire choisie par le bot : celle dont elle prend la
+    place} (`hosting.remplacement`).
     """
     collecteur = superviseur.collecteur
     souscrites = list(getattr(collecteur, "subscribed", []) or [])
@@ -1751,7 +1764,9 @@ async def _paires(superviseur: Superviseur, chemin=None) -> str:
                 "le payout minimal à cette heure. Le week-end, seules les "
                 "paires OTC cotent.")
     lignes = [f"<b>{len(souscrites)} paire(s) suivie(s)</b>", ""]
-    lignes += [f"• {nom}" for nom in souscrites[:30]]
+    lignes += [f"• {nom}" + (f" (remplace {remplacantes[nom]})"
+                              if nom in (remplacantes or {}) else "")
+               for nom in souscrites[:30]]
     if len(souscrites) > 30:
         lignes.append(f"… et {len(souscrites) - 30} autres")
     lignes += _pourquoi_absentes(collecteur, souscrites, etats)

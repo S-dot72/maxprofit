@@ -10,10 +10,17 @@ Demandé le 27/12 :
 > qu'on arrive à battre le hasard de ce marché binaire »
 
 Paramètres figés : `docs/preinscription_indices.json`, empreinte
-`2d2dd6d409c473d8ba9ad10d025b367edead79004bab3eac4059ba5944718916`
+`6501a1b45fac9ff7975596eb50bcb5435a4bf4f582945d478462c17c94d3a9b2`
 (`etude_micro.empreinte`), avant d'avoir lu la moindre donnée réelle. La
 commande refuse de tourner si les paramètres embarqués ne donnent plus cette
 empreinte.
+
+**Amendement du 27/12**, avant d'avoir lu le moindre résultat réel. Devant un
+trade perdu à 15 minutes, l'utilisateur : « le temps d'expiration devait être
+plus court vu la proximité de la résistance par rapport au point d'entrée du
+trade ». Le prix y faisait le trajet entre les deux niveaux en 3 à 6 minutes.
+L'échéance courte est donc ajoutée aux épreuves de l'échéance ; rien d'autre ne
+change (première empreinte : `2d2dd6d4…`).
 
 ## Les trois questions
 
@@ -25,7 +32,8 @@ empreinte.
    une cassure M1. Annoncée à 58-59 % au rejeu. Bat-elle le hasard sur toutes
    les paires, et sur les contacts que la course ne joue pas ?
 3. **L'échéance.** Combien de temps faut-il pour atteindre la nouvelle
-   résistance, et gagne-t-on plus en l'attendant ?
+   résistance ? Gagne-t-on plus en l'attendant quand elle est loin, et en
+   sortant plus tôt quand elle est proche ?
 
 ## Les entrées rejouées
 
@@ -70,9 +78,11 @@ aveugle.
 - **Tous ensemble** : une note apprise sur la première moitié, et les 50
   graphiques passés qui ressemblent le plus. Dans la seconde, le meilleur tiers
   joué et le pire tiers joué à l'envers, contre 52,08 %.
-- **L'échéance** : celle qui gagnait le plus dans la première moitié, et celle
-  qui s'adapte à la distance (15 min jusqu'à 1,7 amplitude, 30 jusqu'à 2,5, 60
-  au-delà), jugées dans la seconde.
+- **L'échéance**, jugée dans la seconde moitié : la plus courte quand la
+  nouvelle résistance est proche (5 min jusqu'à 1,7 amplitude, 10 jusqu'à 2,5),
+  avec les mêmes contacts à 15 min pour comparer ; la plus longue quand elle est
+  loin (15 min jusqu'à 1,7 amplitude, 30 jusqu'à 2,5, 60 au-delà) ; et celle qui
+  gagnait le plus dans la première moitié.
 - ✅ : retenu par Benjamini-Hochberg à 10 % dans sa famille d'épreuves. Les
   chances se lisent dans la loi de Student, à un degré de liberté par jour. La
   loi normale, prévue d'abord, donnait trop de faux indices sur des marchés au

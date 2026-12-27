@@ -30,6 +30,10 @@ quinze minutes sans un seul tick pour l'être.
 Les âges et les fenêtres se comptent depuis la bougie la plus récente de
 TOUTES les paires. Si la collecte entière s'arrête, ou si la course ne lit
 plus, aucune paire n'est déclarée muette pour autant : l'en-tête le dit.
+
+« ⛔ pas jouée », en plus du statut : la paire cote bien, mais ses bougies sont
+trop petites ou trop grandes pour la tolérance de la stratégie, et la course
+l'écarte. BTCUSD_otc est restée « ACTIVE » des semaines sans un signal.
 """
 
 from __future__ import annotations
@@ -38,6 +42,10 @@ import html
 from datetime import datetime, timezone
 from statistics import median
 from typing import Any, Iterable, Mapping, Sequence
+
+from maxprofit.live.plan_demo import (
+    FENETRE_AMPLITUDE, dans_la_plage_de_calibration)
+from maxprofit.strategies.zone_h1 import PARAMETRES_PRE_INSCRITS
 
 MUETTE = "MUETTE"
 INSUFFISANT = "HISTORIQUE INSUFFISANT"
@@ -60,17 +68,31 @@ FRAICHEUR_GLOBALE_SEC = 180
 MARGE_REDEMARRAGE_SEC = 120
 
 
+def hors_echelle(bougies: Sequence[Any],
+                 tolerance_pct: float = PARAMETRES_PRE_INSCRITS.tolerance_pct
+                 ) -> bool:
+    """La course écarte-t-elle cette paire la plupart du temps ? Heure par
+    heure, avec sa propre garde ; sans une heure de bougies, on ne sait pas :
+    non."""
+    gardees = [dans_la_plage_de_calibration(
+        tolerance_pct, bougies[k:k + FENETRE_AMPLITUDE])
+        for k in range(0, len(bougies) - FENETRE_AMPLITUDE + 1,
+                       FENETRE_AMPLITUDE)]
+    return 2 * sum(gardees) < len(gardees)
+
+
 def diagnostiquer(cache: Mapping[str, Sequence[Any]], paires: Iterable[str],
                   *, maintenant: float, fenetre_min: int = 300,
                   requis: int = 26, plafond: Iterable[str] = (),
-                  demarrage_collecteur: float | None = None
-                  ) -> dict[str, Any]:
+                  demarrage_collecteur: float | None = None,
+                  hors: Iterable[str] = ()) -> dict[str, Any]:
     """La fiche de chaque paire collectée, et la référence commune.
 
     `cache` : paire → bougies M1 (`ts_sec`, `complete`, `tick_count`), telles
-    que la course les garde ; rien n'y est modifié."""
+    que la course les garde ; rien n'y est modifié. `hors` : celles que la
+    course écarte (`hors_echelle`)."""
     paires = list(paires)
-    plafond = set(plafond)
+    plafond, hors = set(plafond), set(hors)
     fins = [b.ts_sec + 60 for p in paires for b in cache.get(p, ())[-1:]]
     reference = max(fins) if fins else None
     sortie: dict[str, Any] = {
@@ -87,6 +109,7 @@ def diagnostiquer(cache: Mapping[str, Sequence[Any]], paires: Iterable[str],
                          key=lambda b: b.ts_sec)
         fiche: dict[str, Any] = {
             "paire": paire, "plafond": paire in plafond,
+            "hors": paire in hors,
             "completes": sum(1 for b in bougies if b.complete),
             "minutes_60": sum(1 for b in bougies
                               if b.ts_sec >= reference - HEURE_SEC),
@@ -172,6 +195,8 @@ def texte(diag: Mapping[str, Any], non_collectees: Sequence[str] = ()
                  + (f" (habituel {f['rythme']:.0f}/min)"
                     if f["rythme"] is not None else "")
                  + f" · {f['minutes_60']}/60 min cotées")
+        if f["hors"]:
+            ligne += " · ⛔ pas jouée (bougies hors d'échelle)"
         if f["statut"] == MUETTE and f["silence_sec"] is not None:
             ligne += f" · silence en cours depuis {_duree(f['silence_sec'])}"
         elif f["statut"] == MUETTE:
@@ -212,9 +237,13 @@ def depuis_la_course(course, *, maintenant: float,
     pique = getattr(p, "fenetre_pique", None)
     requis = 2 * int(pique) + 2 if pique else 26
     instantane = dict(cache)
+    tolerance = getattr(p, "tolerance_pct", None)
+    hors = [] if tolerance is None else [
+        paire for paire in paires if hors_echelle(
+            [b for b in instantane.get(paire, ()) if b.complete], tolerance)]
     diag = diagnostiquer(instantane, paires, maintenant=maintenant,
                          fenetre_min=fenetre, requis=requis, plafond=univers,
-                         demarrage_collecteur=demarrage_collecteur)
+                         demarrage_collecteur=demarrage_collecteur, hors=hors)
     return texte(diag, [u for u in univers if u not in set(paires)])
 
 

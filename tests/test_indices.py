@@ -578,8 +578,11 @@ def test_l_echeance_selon_la_distance():
     def a(d):
         return _cas(0, 1.0, **({} if d is None else
                                {"reste_a_atteindre": d}))
-    assert [ind.adaptee(a(d)) for d in (0.5, 1.69, 1.7, 2.49, 2.5, 9.0,
-                                        None)] == [15, 15, 30, 30, 60, 60, 60]
+    distances = (0.5, 1.69, 1.7, 2.49, 2.5, 9.0, None)
+    assert [ind.adaptee(a(d)) for d in distances] == [15, 15, 30, 30, 60, 60,
+                                                      60]
+    assert [ind.courte(a(d)) for d in distances] == [5, 5, 10, 10, None, None,
+                                                     None]
     assert [ind.classe(a(d)) for d in (1.0, 2.0, 3.0, 4.0, None)] == [
         0, 1, 2, 3, None]
     # Touchée à 10 min ; jamais en 60 min ; suivie 20 min seulement ; sans
@@ -606,10 +609,38 @@ def test_l_echeance_choisie_sur_la_premiere_moitie_se_juge_sur_la_seconde():
     e = ind.echeances(moitie(0, 4), moitie(700, 4))
     assert e["minutes"] == 30 and e["choisie"]["retenue"]
     assert not e["adaptee"]["retenue"], "15 min ici, qui ne gagne pas"
+    assert not e["courte"]["retenue"], "ni 5 min"
     e = ind.echeances(moitie(0, 4), moitie(700, 2))
     assert e["minutes"] == 30 and not e["choisie"]["retenue"]
     assert e["adaptee"]["retenue"]
     assert len(e["table"]) == 7 * (2 + len(ind.CLASSES))
+    # Proche : 5 min gagne, et les mêmes contacts à 15 min non.
+    e = ind.echeances(moitie(0, 4), moitie(700, 0))
+    assert e["courte"]["retenue"] and e["courte"]["n"] == 700
+    assert e["courte_a_15"]["taux"] < 0.55 < e["courte"]["taux"]
+    # De 1,7 à 2,5, 10 min ; plus loin, ou sans résistance, hors de l'épreuve.
+    apres = moitie(700, 1)
+    for k, c in enumerate(apres):
+        c.m[ind.RANG["reste_a_atteindre"]] = (2.0, 3.0, math.nan)[k % 3]
+    e = ind.echeances(moitie(0, 4), apres)
+    assert e["courte"]["n"] == e["courte_a_15"]["n"] == 234
+    assert e["courte"]["taux"] > 0.55
+
+
+def test_le_tableau_des_echeances_tient_dans_l_ecran():
+    cas = [_cas(k, 1.0, reste_a_atteindre=d, touche=t) for k, (d, t) in
+           enumerate([(1.0, 4.0), (1.0, 12.0), (3.0, -60.0)] * 40)]
+    sans = [_cas(k, 1.0, touche=math.nan) for k in range(120)]
+    texte = ind._table_des_echeances(ind.echeances(cas, sans)["table"])
+    lignes = texte.removeprefix("<pre>").removesuffix("</pre>").splitlines()
+    assert max(map(len, lignes)) <= 42
+    assert "moins de 1,7   50  50 100 100 100" in lignes
+    assert "2,5 à 4         0   0   0   0   0" in lignes
+    assert not any(l.startswith("1,7 à 2,5") for l in lignes), "aucun contact"
+    vide = lignes.index("")
+    assert not any(l.startswith("aucune") for l in lignes[:vide])
+    assert any(l.startswith("aucune") for l in lignes[vide:])
+    assert lignes[vide + 1] == "gagnés à         5   10   15   30   60 min"
 
 
 def test_une_tranche_se_dit_en_francais():
@@ -677,6 +708,7 @@ def test_passe_complete(bases, monkeypatch):
     for morceau in ("Ce que le passé disait avant nos pertes", "3 paires",
                     "1. Les pertes parties à l'opposé", "En miroir",
                     "2. L'entrée du mode strict", "3. L'échéance",
+                    "plus court quand elle est proche", "les mêmes à 15 min",
                     "refusées : 0", "Version : abc1234",
                     "Rien n'est appliqué à la course"):
         assert morceau in rapport, morceau

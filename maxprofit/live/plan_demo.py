@@ -4913,29 +4913,38 @@ def issue_reconstituee(execution, bougies, echeance_sec: int) -> bool | None:
 
 
 def texte_des_echeances(executions, lire_bougies, apprentissage,
-                        echeances=(300, 600, 900), jouee: int = 900) -> str:
-    """Les ordres réels ET le rejeu, jugés à plusieurs échéances.
+                        echeances=(300, 600, 900), jouee: int = 900,
+                        contextes=None) -> str:
+    """Les ordres réels ET le rejeu, jugés à plusieurs échéances, puis selon
+    la distance de la nouvelle résistance (`apprentissage.distance`).
 
-    `lire_bougies(paire, debut_sec, fin_sec)` rend les bougies M1.
+    `lire_bougies(paire, debut_sec, fin_sec)` rend les bougies M1 ;
+    `contextes`, en regard de `executions`, le contexte de chaque ordre.
     """
+    from maxprofit.apprentissage import distance
     from maxprofit.apprentissage.lecons import SEUIL, wilson
 
-    ordres = [e for e in executions
-              if e.accepte and e.resultat in ("win", "loose")]
-    lignes = [f"⏱ <b>Échéances comparées</b> — seuil {SEUIL:.1%}, jouée "
-              f"aujourd'hui : {jouee // 60} min"]
+    juges = [(e, ctx) for e, ctx in zip(
+        executions, contextes or [_contexte_de(e) for e in executions])
+        if e.accepte and e.resultat in ("win", "loose")]
+    ordres = [e for e, _ in juges]
+    trades = []
+    lignes = []
     if ordres:
         issues: dict[int, list[bool]] = {sec: [] for sec in echeances}
         accords = []
-        for e in ordres:
+        for e, ctx in juges:
             t = e.clic_ts_ms // 1000
             bougies = lire_bougies(e.pair, t - 120, t + max(echeances) + 120)
+            de_l_ordre = {}
             for sec in echeances:
                 issue = issue_reconstituee(e, bougies, sec)
                 if issue is not None:
+                    de_l_ordre[sec] = issue
                     issues[sec].append(issue)
                     if sec == jouee:
                         accords.append(issue == (e.resultat == "win"))
+            trades.append((ctx, de_l_ordre))
         lignes.append(f"\n<b>Ordres réels</b> ({len(ordres)}), issue "
                       f"reconstituée depuis les bougies :")
         for sec in echeances:
@@ -4959,17 +4968,21 @@ def texte_des_echeances(executions, lire_bougies, apprentissage,
     lignes.append("\n" + (apprentissage.texte_echeances() if apprentissage
                           else "Rejeu : premier apprentissage en attente."))
     lignes.append(
-        "\n<b>Lecture</b> : une échéance plus courte n'est intéressante que "
-        "si son taux reste au-dessus du seuil sur le rejeu ET sur les ordres "
-        "réels. Elle rendrait chaque pas plus court (10 min au lieu de 15 : "
-        "jusqu'à 1,5 fois plus de pas par heure), mais un pari plus court est "
-        "aussi plus bruité. ⚠ Le payout à 10 min doit aussi être de 92 % "
-        "chez le broker : à vérifier sur la plateforme.")
-    return "\n".join(lignes)
+        f"\nLe bot joue toujours {jouee // 60} min : ces chiffres servent à "
+        "décider. /indices juge la même règle sur toutes les paires depuis le "
+        "06/10. ⚠ À vérifier sur la plateforme : 92 % aussi à 5 et 10 min.")
+    return "\n".join([
+        f"⏱ <b>Échéances comparées</b> — seuil {SEUIL:.1%}, jouée "
+        f"aujourd'hui : {jouee // 60} min", "",
+        distance.texte((("Vos ordres", distance.compter(trades)),
+                        ("Rejeu", getattr(apprentissage, "par_distance",
+                                          None)))), *lignes])
 
 
 def echeances(course, ouvrir=None) -> str:
-    """`/echeances` : 5, 10 et 15 min comparées, sur SA propre connexion."""
+    """`/echeances` : 5, 10 et 15 min comparées, sur SA propre connexion. Les
+    ordres d'avant le 27/12 ne portent pas la distance de la résistance : elle
+    est relue dans leurs bougies (`live.series`)."""
     if course is None:
         return "Course indisponible."
     from pathlib import Path
@@ -4978,12 +4991,17 @@ def echeances(course, ouvrir=None) -> str:
     conn = ouvrir() if ouvrir else open_read_only(Path("lecture"))
     try:
         lecteur = MarketReader(conn)
+
+        def lire(paire, debut, fin):
+            return lecteur.candles(paire, 60, debut, fin)
         journal = JournalExecution(conn, course.journal.campagne)
+        ordres = [e for e in journal.toutes(
+            getattr(course, "campagnes_precedentes", ()))
+            if e.accepte and e.resultat in ("win", "loose")]
         return texte_des_echeances(
-            journal.toutes(getattr(course, "campagnes_precedentes", ())),
-            lambda p, a, b: lecteur.candles(p, 60, a, b),
-            course.etat.apprentissage,
-            jouee=course.strategie.p.expiry_sec)
+            ordres, lire, course.etat.apprentissage,
+            jouee=course.strategie.p.expiry_sec,
+            contextes=contextes_relus(ordres, lire, course._contacts_relus))
     finally:
         try:
             conn.close()
