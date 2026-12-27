@@ -147,6 +147,23 @@ def test_le_recul_depuis_l_extreme_des_4_heures_est_note():
         "moins de 200 bougies : pas mesuré"
 
 
+def test_le_marche_coince_alterne_les_couleurs():
+    """27/12, vidéos : vendeur, acheteur, vendeur, acheteur."""
+    from maxprofit.apprentissage.contexte import marche_coince
+
+    def b(i, c):
+        return Candle(pair="EURUSD_otc", tf_sec=60, ts_sec=T0 + 60 * i,
+                      open=1.1, high=1.1002, low=1.0998, close=c,
+                      tick_count=9, complete=True)
+    zigzag = [b(i, 1.1001 if i % 2 else 1.0999) for i in range(6)]
+    assert marche_coince(zigzag) == 1.0
+    assert marche_coince(zigzag[:-1] + [b(5, 1.0999)]) == 0.0, "deux rouges"
+    assert marche_coince(zigzag[:-1] + [b(5, 1.1)]) == 0.0, "un doji"
+    assert marche_coince(zigzag[:3] + [b(4, 1.0999)]) is None, \
+        "une minute manque"
+    assert marche_coince(zigzag[:3]) is None
+
+
 def test_l_elan_au_seuil_ou_avec_le_trade_passe():
     for elan in (-3.31, 0.0, 6.0):
         assert P.motifs_du_mode_strict({**LIBRE, "elan_30m": elan}, 3) == []

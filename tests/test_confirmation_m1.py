@@ -308,3 +308,15 @@ def test_en_mode_strict_une_cassure_m1_n_attend_meme_pas(course):
     c._renfort_actif = False
     c._confirmer_en_m1("EURUSD_otc", _signal(0), _doji(VAGUE), _vue(0))
     assert "EURUSD_otc" in c._en_attente
+
+
+def test_la_bougie_du_signal_initial_est_gardee_a_la_confirmation(course):
+    """27/12 : le « marché coincé » se mesure sur la bougie du signal, comme
+    au rejeu, pas sur celle qui le confirme."""
+    c = course("suivante")
+    signal_ = _b(0, 1.1003, 1.1001, haut=1.1004, bas=1.0999)
+    c._confirmer_en_m1("EURUSD_otc", _signal(0), [signal_], _vue(0))
+    assert c._bougie_du_signal is None
+    c._confirmer_en_m1("EURUSD_otc", None, [signal_, _b(1, 1.1001, 1.1007)],
+                       _vue(1))
+    assert c._bougie_du_signal is signal_

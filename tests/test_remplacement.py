@@ -234,12 +234,14 @@ def test_le_service_demarre_avec_la_remplacante(tmp_path):
     propre = {k: v for k, v in os.environ.items()
               if not k.startswith(("DATABASE_URL", "TELEGRAM", "TURSO",
                                    "PAIRES", "PLAN"))}
+    # Hors du dépôt : le service relit le `.env` du répertoire courant, qui
+    # sur le PC rendrait les vraies DATABASE_URL écartées ci-dessus.
     fini = subprocess.run(
         [sys.executable, "-m", "maxprofit.hosting.service", "--source", "sim",
          "--db", str(base), "--min-payout", "80", "--duration", "2"],
-        cwd=Path(__file__).resolve().parents[1], timeout=60,
-        capture_output=True, text=True,
+        cwd=tmp_path, timeout=60, capture_output=True, text=True,
         env={**propre, "PORT": "0", "PAIRES_EN_PLUS": "", "PLAN_DEMO": "0",
+             "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
              "PAIRES_FIXES": "SIM0_otc,BTCUSD_otc,SIM1_otc"})
     assert fini.returncode == 0, fini.stdout[-3000:] + fini.stderr[-3000:]
     assert "(séries continues) : SIM0_otc, USDMXN_otc, SIM1_otc" \

@@ -533,3 +533,20 @@ def test_f1_attend_le_24_12_meme_a_100_ordres_marques():
     assert "Niveau évident ⚑ marqués : 50/100" in texte, "règle inchangée"
     texte = texte_du_bilan(ordres, le_24)
     assert "F1, bougie d'entrée moyenne ⚑ marqués : 50/100" in texte
+
+
+def test_le_marche_coince_est_note_sur_l_ordre_sans_l_ecarter(course,
+                                                              monkeypatch):
+    """27/12, vidéos (« marché coincé ») : en observation, jamais appliqué."""
+    monkeypatch.setattr(course, "_niveau_evident", lambda *a: None)
+    monkeypatch.setattr(plan_demo, "contexte_du_signal",
+                        lambda *a, **k: {"heure_utc": 10.0})
+    retenu = course._evaluer_une_bougie("EURUSD_otc", _bougies())
+    assert retenu[1]["marche_coince"] == 0.0, "toutes vertes"
+    zigzag = [Candle(pair="EURUSD_otc", tf_sec=60, ts_sec=T0 + 60 * i,
+                     open=1.1, high=1.1004, low=1.0996,
+                     close=1.1001 if i % 2 else 1.0999,
+                     tick_count=10, complete=True) for i in range(30)]
+    retenu = course._evaluer_une_bougie("EURUSD_otc", zigzag)
+    assert retenu is not None, "noté, pas écarté"
+    assert retenu[1]["marche_coince"] == 1.0

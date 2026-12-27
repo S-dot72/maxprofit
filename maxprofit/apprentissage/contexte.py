@@ -259,6 +259,22 @@ def contexte(bougies: Sequence[Candle], call: bool,
     return {k: round(v, 4) for k, v in ctx.items()}
 
 
+def marche_coince(bougies: Sequence[Candle]) -> float | None:
+    """Le « marché coincé » des vidéos du 27/12 (vendeur, acheteur, vendeur,
+    acheteur : le trader reste dehors). 1.0 si les 4 dernières bougies
+    alternent de couleur, 0.0 sinon ; None s'il manque une des 4 minutes.
+
+    EN OBSERVATION, jamais appliqué : au rejeu, piste B (englobante attendue)
+    52,7 % quand coincé (74) contre 60,0 % sinon, et nos zones 49,9 % contre
+    52,2 %, dans le même sens sur les trois périodes ; pas encore significatif.
+    """
+    q = list(bougies[-4:])
+    if len(q) < 4 or any(b.ts_sec - a.ts_sec != 60 for a, b in zip(q, q[1:])):
+        return None
+    couleurs = [(c.close > c.open) - (c.close < c.open) for c in q]
+    return float(all(a * b == -1 for a, b in zip(couleurs, couleurs[1:])))
+
+
 def cassure_m1(bougies: Sequence[Candle], call: bool) -> float | None:
     """1.0 si la touche casse le dernier creux d'une minute (sommet pour une
     vente) ET que la bougie de signal clôture au-delà ; 0.0 sinon (pas de
