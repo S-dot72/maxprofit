@@ -500,6 +500,10 @@ async def _servir(args) -> int:
                 _engulfing1, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
             bot._engulfing1_avancement = _engulfing1_avancement
+            bot._indices = lambda argument: asyncio.to_thread(
+                _indices, cfg.db,
+                getattr(_course.get("sup"), "_course", None), argument)
+            bot._indices_avancement = _indices_avancement
             bot._verifier = lambda argument: asyncio.to_thread(
                 _verifier, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
@@ -1414,6 +1418,28 @@ def _engulfing1_avancement() -> str | None:
     """Où en est l'étude /engulfing1 en cours (lu en mémoire)."""
     from maxprofit.live import engulfing1 as e1
     return e1.avancement()
+
+
+def _indices(chemin, course, argument: str = "", environ=None,
+             ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
+    """`/indices [active]` : ce que le passé du marché disait avant les pertes
+    parties à l'opposé, l'entrée du mode strict rejouée partout, et l'échéance
+    qu'il faut pour atteindre la nouvelle résistance ; en lecture seule sur la
+    relève."""
+    from maxprofit.live import indices as ind
+    return _sur_la_releve(
+        chemin, "active" in argument.lower().split(), "🔎", "indices",
+        "Indices avant les pertes",
+        lambda lue, active, nom: ind.etude(
+            lue, active, course, nom_lecture=nom,
+            version=version_deployee.commit()),
+        environ, ouvrir_url)
+
+
+def _indices_avancement() -> str | None:
+    """Où en est l'étude /indices en cours (lu en mémoire)."""
+    from maxprofit.live import indices as ind
+    return ind.avancement()
 
 
 def _verifier(chemin, course, argument: str = "", environ=None,

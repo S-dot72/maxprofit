@@ -13,7 +13,8 @@ import pytest
 
 from maxprofit.apprentissage import suspects as S
 from maxprofit.apprentissage.contacts import (
-    contacts, creation_de_la_zone, mesures_des_contacts, niveau_a_atteindre)
+    AncienNiveau, ancien_niveau, contacts, creation_de_la_zone,
+    mesures_des_contacts, niveau_a_atteindre, sommets)
 from maxprofit.apprentissage.contexte import contexte
 from maxprofit.core.types import Candle, Direction, Signal
 from maxprofit.execution.journal import Execution
@@ -245,6 +246,71 @@ def test_le_niveau_a_atteindre_n_est_pas_le_plus_haut_depuis_des_heures():
     assert len(liste) == 2
     assert niveau_a_atteindre(b, True, liste, AMPLITUDE) == pytest.approx(
         N + 70 * PT)
+
+
+# --- la résistance d'avant --------------------------------------------------
+
+def _jambes(*points):
+    """Un chemin de 5 points par bougie, qui tourne aux points donnés."""
+    chemin = [points[0]]
+    for but in points[1:]:
+        pas = 5 if but > chemin[-1] else -5
+        chemin += [*range(chemin[-1] + pas, but, pas), but]
+    return chemin
+
+
+@pytest.mark.parametrize("call", [True, False])
+def test_un_sommet_existe_quand_le_prix_en_est_reparti(call):
+    """Deux amplitudes font 18 points : un recul de 15 ne fait pas un grand
+    sommet, un recul de 20 si. Le suivant demande d'abord une remontée."""
+    chemin = _jambes(0, 40, 25, 60, 40, 55, 20, 40, 25)
+    b = _bougies(chemin, call)
+    sens = 1 if call else -1
+    lus = lambda seuil: [(chemin[k], round((prix - N) * sens / PT))
+                         for k, prix in sommets(b, call, AMPLITUDE, seuil)]
+    assert lus(2.0) == [(60, 60)], "de 40 à 55, puis de 40 à 25 : trop court"
+    assert lus(1.25) == [(40, 40), (60, 60), (55, 55), (40, 40)]
+    assert sommets([], call, AMPLITUDE, 2.0) == []
+
+
+def test_une_bougie_se_lit_de_l_ouverture_a_la_cloture():
+    """Une grande bougie verte part du bas : sa clôture n'est pas un sommet
+    d'où le prix serait déjà reparti."""
+    b = _bougies([0, 40, 45, 50, 25], call=True)
+    assert b[1].close - b[1].open > 2 * AMPLITUDE
+    assert [k for k, _ in sommets(b, True, AMPLITUDE, 2.0)] == [3]
+
+
+@pytest.mark.parametrize("call", [True, False])
+def test_l_ancienne_resistance_est_le_dernier_grand_sommet_au_dela(call):
+    """105 il y a longtemps, 103 puis 80 plus près : 80 est le premier grand
+    niveau que le prix trouve après le nouveau (40)."""
+    sens = 1 if call else -1
+    b = _bougies(_jambes(0, 105, 60, 103, 53, 80, 0, 40, 0), call)
+    a = ancien_niveau(b, call, N + sens * 40 * PT, AMPLITUDE)
+    assert a.prix == pytest.approx(N + sens * 80 * PT) and a.fois == 1
+    # De 80 à 0, de 0 à 40, de 40 à 0 : 16, 8 et 8 bougies. La première de
+    # la descente ouvre encore à 80.
+    assert a.minutes == 31
+    # Le nouveau niveau à 75 : 80 n'est qu'à 0,6 amplitude, c'est le même.
+    a = ancien_niveau(b, call, N + sens * 75 * PT, AMPLITUDE)
+    assert a.prix == pytest.approx(N + sens * 103 * PT)
+    assert a.fois == 2, "105 et 103 : le même niveau, à une demi-amplitude"
+    assert ancien_niveau(b, call, N + sens * 98 * PT, AMPLITUDE) is None
+
+
+def test_un_petit_rebond_dans_la_chute_n_est_pas_une_ancienne_resistance():
+    b = _bougies(_jambes(0, 105, 50, 65, 0, 40, 0))
+    a = ancien_niveau(b, True, N + 40 * PT, AMPLITUDE)
+    assert a.prix == pytest.approx(N + 105 * PT), "65 : 15 points seulement"
+
+
+def test_l_ancienne_resistance_vaut_hors_de_l_image():
+    """Le prix n'y est plus venu depuis deux heures : le niveau tient."""
+    b = _bougies(_jambes(0, 60, 0) + [5 * (i % 2) for i in range(120)]
+                 + _jambes(0, 30, 0))
+    a = ancien_niveau(b, True, N + 30 * PT, AMPLITUDE)
+    assert a.prix == pytest.approx(N + 60 * PT) and a.minutes > 120
 
 
 # --- les cas soupçonnés -----------------------------------------------------
@@ -486,6 +552,59 @@ def test_un_niveau_trop_loin_s_ecrit_au_bord_sans_ecraser_l_image():
         G.graphique_m1(b, N, 2 * PT, True), G.ZONE)
 
 
+def test_l_image_trace_les_deux_resistances():
+    """La nouvelle en bleu, l'ancienne en violet, plus haut."""
+    b = _bougies(CHUTE + MONTE + DESCEND + [1])[-60:]
+    png = G.graphique_m1(b, N, 2 * PT, True, objectif=N + 40 * PT,
+                         ancien=N + 105 * PT)
+    zone, = _lignes_de(png, G.ZONE)
+    nouvelle, = _lignes_de(png, G.OBJECTIF)
+    ancienne, = _lignes_de(png, G.ANCIEN)
+    assert ancienne < nouvelle < zone
+    vente = G.graphique_m1(_bougies(CHUTE + MONTE + DESCEND + [1], False)[-60:],
+                           N, 2 * PT, False, objectif=N - 40 * PT,
+                           ancien=N - 105 * PT)
+    assert _lignes_de(vente, G.ANCIEN) > _lignes_de(vente, G.OBJECTIF) \
+        > _lignes_de(vente, G.ZONE)
+
+
+def test_une_ancienne_resistance_trop_loin_laisse_la_nouvelle_a_sa_place():
+    b = _bougies(CHUTE + MONTE + DESCEND + [1])[-60:]
+    seule = G.graphique_m1(b, N, 2 * PT, True, objectif=N + 40 * PT)
+    png = G.graphique_m1(b, N, 2 * PT, True, objectif=N + 40 * PT,
+                         ancien=N + 900 * PT)
+    assert _lignes_de(png, G.OBJECTIF) == _lignes_de(seule, G.OBJECTIF)
+    assert _lignes_de(png, G.ANCIEN) == [], "pas de ligne"
+    pixel, l, _ = _pixels(png)
+    assert pixel(l - 4, G.HAUT + 7) == G.ANCIEN, "son prix, au bord"
+
+
+def test_les_etiquettes_de_prix_ne_se_couvrent_pas():
+    """L'entrée colle à la zone, et les deux résistances se suivent : chaque
+    prix garde sa case entière, dans l'ordre des niveaux."""
+    b = _bougies(CHUTE + MONTE + DESCEND + [1])[-60:]
+    png = G.graphique_m1(b, N, 2 * PT, True, objectif=N + 10 * PT,
+                         ancien=N + 12 * PT)
+    _, l, _ = _pixels(png)
+    couleurs = (G.ANCIEN, G.OBJECTIF, G.VERT, G.ZONE)
+    cases = [_lignes_de(png, c, x=l - 4) for c in couleurs]
+    assert [len(c) for c in cases] == [14] * 4
+    assert all(haut[-1] < bas[0] for haut, bas in zip(cases, cases[1:]))
+
+
+def test_les_etiquettes_s_ecartent_sans_sortir_de_l_image():
+    r = random.Random(5)
+    for _ in range(300):
+        hauteurs = [r.randrange(-50, 600) for _ in range(r.randrange(1, 6))]
+        places = G._ecarter(hauteurs, 41, 495)
+        ordre = sorted(range(len(places)), key=lambda k: hauteurs[k])
+        ecarts = [places[b] - places[a] for a, b in zip(ordre, ordre[1:])]
+        assert all(e >= G.ECART_ETIQUETTES for e in ecarts), hauteurs
+        assert min(places) >= 41 and max(places) <= 495, hauteurs
+    assert G._ecarter([100, 300, 200], 41, 495) == [100, 300, 200]
+    assert G._ecarter([300, 300], 41, 495) == [300, 315]
+
+
 def test_les_contacts_sont_numerotes_sur_l_image():
     b = _bougies(CHUTE + MONTE + DESCEND + [1])[-60:]
     png = lambda c: G.graphique_m1(b, N, 2 * PT, True, contacts=c)
@@ -517,7 +636,7 @@ def test_le_numero_est_du_cote_de_la_zone_ou_il_ne_cache_rien(call):
 
 # --- la course --------------------------------------------------------------
 
-def test_la_photo_annonce_les_deux_niveaux_et_le_contact(tmp_path):
+def test_la_photo_annonce_ses_niveaux_et_le_contact(tmp_path):
     from maxprofit.execution.journal import JournalExecution
     from test_plan_demo import (PAIRES_TEST, CourtierFactice, LecteurFactice,
                                 _plan)
@@ -531,24 +650,40 @@ def test_la_photo_annonce_les_deux_niveaux_et_le_contact(tmp_path):
     c._lire_les_niveaux(s, b)
     assert c._contacts_du_signal == [T0 + 60 * CREUX, T0 + 60 * (CREUX + 16)]
     assert c._objectif_du_signal == pytest.approx(N + 40 * PT)
+    assert c._ancien_du_signal.prix == pytest.approx(N + 105 * PT)
     envoyees = []
     c._envoyer_image = lambda png, legende: envoyees.append((png, legende))
     c._bougies_du_signal = b[-90:]
     c._envoyer_le_graphique(s, "call", 1.0, 1, 2,
                             contexte(b, True, {"niveau": N}))
     (png, legende), = envoyees
-    assert ("zone 1.10000 (support) → à atteindre 1.10400 (résistance, 4.5 "
-            "ampl. entre les deux)\nentrée 1.10010 à ") in legende
+    assert ("\n🟡 support 1.10000 : la zone\n"
+            "🔵 nouvelle résistance 1.10400, à 4.3 ampl. de l'entrée\n"
+            "🟣 ancienne résistance 1.11050, à 11.6 ampl. de l'entrée, "
+            "touchée il y a 36 min\nentrée 1.10010 à ") in legende
     assert "🧱 2e contact avec la zone, 15 min après le précédent" in legende
-    assert "il reste 4.3 ampl. jusqu'au niveau à atteindre" in legende
     assert "rebond de 39% de la chute d'avant" in legende
     assert len(legende) <= 1024, "la limite de Telegram"
-    assert _lignes_de(png, G.OBJECTIF), "le niveau bleu est tracé"
+    bord = G.LARGEUR - G.DROITE - 1         # à gauche, une bougie la cache
+    assert _lignes_de(png, G.OBJECTIF, bord) and _lignes_de(png, G.ANCIEN, bord)
     # Sans zone, l'image part sans niveau d'une paire d'avant.
     c._lire_les_niveaux(Signal(pair="X", direction=Direction.CALL,
                                decided_at_ms=s.decided_at_ms, expiry_sec=900),
                         b)
     assert c._contacts_du_signal == [] and c._objectif_du_signal is None
+    assert c._ancien_du_signal is None
+
+
+def test_la_legende_d_une_vente_dit_les_supports():
+    texte = P.texte_des_niveaux(147.25, False, 147.1, AncienNiveau(
+        146.9, 3, 71.0), 147.2, 0.05)
+    assert texte.split("\n") == [
+        "🟡 résistance 147.250 : la zone",
+        "🔵 nouveau support 147.100, à 2.0 ampl. de l'entrée",
+        "🟣 ancien support 146.900, à 6.0 ampl. de l'entrée, touché 3 fois, "
+        "la dernière il y a 71 min"]
+    assert P.texte_des_niveaux(1.1, True, None, None, 1.1, 0.0) == \
+        "🟡 support 1.10000 : la zone"
 
 
 def test_le_signal_choisi_apporte_ses_contacts_a_l_image(tmp_path,
@@ -571,6 +706,7 @@ def test_le_signal_choisi_apporte_ses_contacts_a_l_image(tmp_path,
     assert c.chercher_un_signal() is s
     assert len(c._contacts_du_signal) == 2
     assert c._objectif_du_signal == pytest.approx(N + 40 * PT)
+    assert c._ancien_du_signal.prix == pytest.approx(N + 105 * PT)
     assert c._bougies_du_signal == b[-90:], "90 min, ce que l'œil voit"
 
 

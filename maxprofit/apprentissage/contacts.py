@@ -40,6 +40,13 @@ AVANT_LE_CONTACT = 45
 #: Le niveau à atteindre est au moins à une amplitude de l'entrée : plus près,
 #: ce n'est pas un objectif, le prix y est déjà.
 OBJECTIF_MINIMAL = 1.0
+#: Les bougies que montre l'image de l'ordre (une heure et demie).
+IMAGE = 90
+#: Un GRAND sommet : le prix y est monté, puis en est reparti, d'au moins tant
+#: d'amplitudes. C'est de lui que vient l'ancien niveau.
+GRAND_SOMMET = 2.0
+#: Deux sommets sont au même niveau à moins d'une demi-amplitude.
+MEME_NIVEAU = 0.5
 
 
 @dataclass(frozen=True)
@@ -51,6 +58,16 @@ class Contact:
     #: L'extrême de la mèche face au niveau, en amplitudes : négatif, le prix
     #: est passé au-delà de la zone.
     ecart: float
+
+
+@dataclass(frozen=True)
+class AncienNiveau:
+    """La résistance (ou le support) d'avant : son prix, combien de fois le
+    prix s'y est retourné, et depuis combien de minutes il n'y est plus venu."""
+
+    prix: float
+    fois: int
+    minutes: float
 
 
 def _corps_proche(c: Candle, call: bool) -> float:
@@ -137,6 +154,57 @@ def niveau_a_atteindre(bougies: Sequence[Candle], call: bool,
                 and (sommet - close) * sens >= OBJECTIF_MINIMAL * amplitude:
             return sommet
     return None
+
+
+def sommets(bougies: Sequence[Candle], call: bool, amplitude: float,
+            seuil: float) -> list[tuple[int, float]]:
+    """Les sommets que le prix a formés face à un achat (les creux, face à une
+    vente) : (indice, prix), lus sur les corps, du plus ancien au plus récent.
+
+    Un sommet n'existe qu'une fois que le prix en est reparti d'au moins
+    `seuil` amplitudes ; le suivant demande d'abord une remontée d'autant.
+    """
+    sens = 1 if call else -1
+    trouves: list[tuple[int, float]] = []
+    monte, k0 = True, 0
+    sommet = creux = bougies[0].open if bougies else 0.0
+    for k, c in enumerate(bougies):
+        for prix in (c.open, c.close):       # le chemin du corps, dans l'ordre
+            if monte:
+                if (prix - sommet) * sens > 0:
+                    sommet, k0 = prix, k
+                elif (sommet - prix) * sens >= seuil * amplitude:
+                    trouves.append((k0, sommet))
+                    monte, creux = False, prix
+            elif (prix - creux) * sens < 0:
+                creux = prix
+            elif (prix - creux) * sens >= seuil * amplitude:
+                monte, sommet, k0 = True, prix, k
+    return trouves
+
+
+def ancien_niveau(bougies: Sequence[Candle], call: bool, nouveau: float,
+                  amplitude: float) -> AncienNiveau | None:
+    """La résistance d'en haut (le support d'en bas, pour une vente).
+
+    Demandée le 27/12 : « trace les deux niveaux de résistance, d'en haut
+    également, celui d'en bas c'est que le nouveau créé par les mouvements du
+    marché ». C'est le dernier grand sommet au-delà du `nouveau` niveau :
+    aucun, depuis, n'est monté plus haut que lui. `None` s'il n'y en a pas.
+    """
+    sens = 1 if call else -1
+    prix = next((p for _, p in reversed(
+        sommets(bougies, call, amplitude, GRAND_SOMMET))
+        if (p - nouveau) * sens >= OBJECTIF_MINIMAL * amplitude), None)
+    if prix is None:
+        return None
+    tolerance = MEME_NIVEAU * amplitude
+    fois = sum(abs(p - prix) <= tolerance for _, p in sommets(
+        bougies, call, amplitude, REBOND_VISIBLE))
+    venue = next(c for c in reversed(bougies)
+                 if abs(_corps_proche(c, not call) - prix) <= tolerance)
+    return AncienNiveau(prix, fois,
+                        (bougies[-1].ts_sec - venue.ts_sec) / 60)
 
 
 def mesures_des_contacts(bougies: Sequence[Candle], call: bool, niveau: float,

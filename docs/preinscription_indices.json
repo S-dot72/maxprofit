@@ -1,0 +1,78 @@
+{
+  "objet": "Quand un trade part complètement à l'opposé de ce qui était prévu, le passé du marché le disait-il ? L'entrée du mode strict (l'englobante) bat-elle le hasard ? Et quelle échéance faut-il pour atteindre la nouvelle résistance ?",
+  "demande": "27/12 : « selon toi pour atteindre la nouvelle résistance quel temps d'échéance choisirais-tu ? pour les trades dans lesquels on perd là où le marché part complètement à l'opposé de ce qu'on avait prévu il faut vérifier s'il n'y a pas un truc dans le passé du marché qui nous donne un indice sur ça, vérifie tout ce qui pourrait nous donner un truc à se mettre sous la dent. Il faut qu'on arrive à battre le hasard de ce marché binaire »",
+  "donnees": {
+    "bougies": "candles M1 complètes et payouts, lus sur la relève (ou l'archive) ; un jour divergent est lu sur la base qui en a le plus de lignes ; aucun tick",
+    "paires": "toutes les paires qui ont des bougies M1 dans la période",
+    "debut_utc": "2026-10-06T00:00:00Z",
+    "fin": "début du jour UTC du lancement : seuls des jours complets sont lus"
+  },
+  "population": {
+    "contact": "chaque contact de zone que ZoneH1 retient (fenêtre entière, zone vivante déjà touchée une fois, trois entrées au plus, garde de calibration), confirmé par la bougie suivante, avec sa clôture 15 minutes après l'entrée",
+    "joue": "ceux qui vont dans le sens de la tendance H1 : les signaux de la course",
+    "tous": "les autres comptent aussi : deux fois plus de cas pour chercher"
+  },
+  "issues": {
+    "net": "chemin du prix 15 minutes après l'entrée, orienté dans le sens du trade, en amplitudes (moyenne haut − bas des 60 bougies avant l'entrée), borné à ±4",
+    "gagne": "net > 0 ; une égalité n'est ni gagnée ni perdue",
+    "oppose": "perte où, en 15 minutes, le prix n'est jamais allé d'une amplitude dans notre sens et est allé d'au moins 3 contre ; sa part des pertes se compare à son miroir : la part des gains où il n'est jamais allé d'une amplitude contre et est allé d'au moins 3 pour"
+  },
+  "moities": "la seconde moitié commence au jour où tombe le contact médian ; la première cherche, la seconde vérifie",
+  "mesures": {
+    "liste": [
+      "elan_15m", "elan_30m", "mouvement_heure", "contre_max_15", "contre_max_60",
+      "bougies_contre", "favorables_15", "alternances_10", "serie_sens",
+      "amplitude_serie", "efficacite_15", "duree_arrivee", "pente_arrivee",
+      "volatilite_relative", "rythme_bougies", "saut_60", "position_bande", "rsi_sens",
+      "macd_sens", "stoch_sens", "corps_signal", "meche_rejet", "taille_bougie",
+      "cassure_m1", "distance_niveau", "penetration_meche", "penetration_cloture",
+      "percees_zone", "rebond_15", "depuis_contact", "touches", "contact_rang",
+      "contact_precedent_min", "contact_plus_profond", "rebond_sur_chute", "zone_age",
+      "depart_creation", "chute_creation", "traversees_3j", "niveau_inverse",
+      "zigzag_pivot_zone", "rond_zone", "reste_a_atteindre", "ancien_reste",
+      "ancien_fois", "part_parcourue", "espace_obstacle", "obstacle_inverse",
+      "rond_devant", "support_suivant", "derriere_24h", "elan_1h", "tendance_h1",
+      "elan_4h", "elan_24h", "elan_3j", "heures_pour", "place_1h", "place_4h",
+      "place_24h", "place_3j", "zigzag_structure", "ecart_ema", "vr5_300", "vr15_300",
+      "persistance_60", "efficacite_60", "efficacite_300", "amplitude_3j", "atr_pct",
+      "zones_cassees_4h", "vie_zones", "duree_rebond", "amplitude_rebond",
+      "rythme_zigzag", "activite_5", "ticks_60", "payout", "payout_remonte",
+      "payout_stable", "week_end", "cassure_au_signal", "englobante", "dernier_net",
+      "nets_24h", "n_24h", "nets_paire", "nets_2h_tous", "meme_moment", "devises_15",
+      "devises_60"
+    ],
+    "origine": "les mesures que la course prend déjà, celles de `apprentissage/passe.py` (jusqu'à trois jours en arrière), et celles qui croisent toutes les paires",
+    "causales": "chacune se lit à la clôture de la bougie d'entrée ; un résultat passé n'entre que 15 minutes après son entrée",
+    "sans_heure": "aucune mesure de l'heure du jour, aucune ventilation par heure ni par paire (la confirmation EURJPY 22 h reste aveugle)"
+  },
+  "epreuves": "partout, erreur type la plus grande des deux, par blocs paire × jour et par jours ; p unilatérale de Student, à autant de degrés de liberté que de jours, moins un",
+  "indices": {
+    "tranches": "les tiers de la mesure sur la première moitié, ou ses valeurs s'il y en a quatre au plus ; au moins 5 % des contacts chacune",
+    "choix": "la tranche au net moyen le plus bas de la première moitié",
+    "test": "sur la seconde moitié, net moyen de cette tranche moins celui des autres contacts",
+    "retenue": "Benjamini-Hochberg à 10 % sur toutes les mesures testées"
+  },
+  "ensemble": {
+    "note": "régression linéaire pénalisée du net sur toutes les mesures centrées, réduites et bornées à ±3 (absente : 0), apprise sur la première moitié ; pénalité choisie parmi 0,1 ; 0,3 ; 1 ; 3 ; 10 ; 30 fois le nombre de cas par validation croisée sur cinq groupes de jours",
+    "ressemblance": "net moyen des 50 graphiques passés les plus proches (90 minutes avant l'entrée, en 18 points, en amplitudes, orientés) parmi les 6 000 derniers contacts au résultat déjà connu",
+    "test": "sur la seconde moitié : le tiers le mieux noté joué, et le tiers le moins bien noté joué à l'envers, chacun contre 52,0833 % ; Benjamini-Hochberg à 10 % sur les quatre"
+  },
+  "mode_strict": {
+    "entree": "la règle en service depuis le 27/12 (`plan_demo._confirmer_en_m1`) : la bougie du signal n'est pas une cassure M1, puis une englobante M1 dans le sens du trade parmi les trois bougies suivantes ; un nouveau signal prend la place de celui qui attend",
+    "annonce": "59,3 %, 58,8 % et 58,4 % au rejeu qui l'a fait adopter (sept.-oct., 14/10-26/11, 06-27/12)",
+    "test": "taux de gain à 15 minutes contre 52,0833 % sur toute la période, pour les signaux de la course et, à part, pour les contacts contre la tendance H1 qu'elle ne joue pas ; Benjamini-Hochberg à 10 % sur les deux"
+  },
+  "echeances": {
+    "minutes": [5, 10, 15, 20, 30, 45, 60],
+    "classes": "distance de l'entrée à la nouvelle résistance, en amplitudes : moins de 1,7 ; de 1,7 à 2,5 ; de 2,5 à 4 ; 4 et plus ; aucune",
+    "mesure": "part des contacts qui touchent la nouvelle résistance avant chaque échéance, et taux de gain à chaque échéance",
+    "adaptee": "15 minutes jusqu'à 1,7 amplitude, 30 minutes jusqu'à 2,5, 60 minutes au-delà ou sans résistance : le temps qu'il faut à une marche au hasard pour une chance sur deux de toucher (15, 31 et 77 minutes à 1,7, 2,5 et 4 amplitudes)",
+    "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, et l'échéance adaptée ; Benjamini-Hochberg à 10 % sur les deux"
+  },
+  "interdits": [
+    "lecture seule : aucune écriture en base, sortie en CSV seulement",
+    "aucun appel à l'exécution des ordres, aucun changement de la course, de la collecte, de ZoneH1, des échéances ni du mode strict",
+    "aucune mesure, aucun seuil ni aucun réglage ne se rechoisit après le gel",
+    "un indice confirmé n'écarte aucun ordre sans la décision de l'utilisateur, et se revérifie sur des jours postérieurs au lancement"
+  ]
+}

@@ -16,9 +16,11 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from math import erfc, sqrt
 
+from maxprofit.apprentissage.contacts import IMAGE
+
 #: La fenêtre de l'image envoyée avec chaque ordre, en minutes : un contact
 #: plus ancien ne s'y voit pas.
-CONTACT_VISIBLE_MIN = 90
+CONTACT_VISIBLE_MIN = IMAGE
 
 
 @dataclass(frozen=True)

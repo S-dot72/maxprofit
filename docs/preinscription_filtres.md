@@ -391,3 +391,27 @@ et quand il n'y est pas, sur les ordres réels et sur le rejeu.
 
 Ces mesures entrent dans le contexte de chaque ordre. Aucune n'est apprise par
 les leçons, et `/series` n'écarte aucun ordre.
+
+### Avenant du 27/12 (suite) : l'image trace les deux résistances
+
+Demandé par l'utilisateur :
+
+> « trace les deux niveaux de résistance, d'en haut également celui d'en bas,
+> c'est-à-dire le nouveau créé par les mouvements du marché »
+
+Pour un achat, l'image porte maintenant trois niveaux (en miroir pour une
+vente) :
+- en jaune, le **support** tradé, la zone ;
+- en bleu, la **nouvelle résistance** : le sommet d'où est parti le dernier
+  mouvement vers la zone ;
+- en violet, l'**ancienne résistance** : le dernier grand sommet au-delà de la
+  nouvelle (`contacts.ancien_niveau`). Un grand sommet est suivi d'un repli
+  d'au moins deux amplitudes. Comme c'est le dernier au-delà, le prix ne l'a
+  plus dépassé depuis.
+
+La légende donne chaque niveau, sa distance à l'entrée en amplitudes, et pour
+l'ancienne résistance combien de fois le prix y est venu et quand. Un niveau
+trop loin n'écrase pas les bougies : son prix s'affiche au bord de l'image.
+
+Rien de tout cela n'est appris ni n'écarte un ordre. Le temps qu'il faut pour
+atteindre la nouvelle résistance se mesure avec `/indices`.

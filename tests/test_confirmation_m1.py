@@ -120,8 +120,8 @@ def test_l_image_part_avec_l_ordre(course):
     c.chercher_un_signal = lambda: _signal(29)
     c.courtier.resultats = ["win"]
     c.tour()
-    assert envoyees and "EURUSD_otc" in envoyees[0] and "zone 1.10000" \
-        in envoyees[0]
+    assert envoyees and "EURUSD_otc" in envoyees[0] and \
+        "🟡 support 1.10000 : la zone" in envoyees[0]
     assert "<" not in envoyees[0].replace("<b>", "").replace("</b>", "")
 
 
