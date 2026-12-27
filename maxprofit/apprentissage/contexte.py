@@ -243,7 +243,42 @@ def contexte(bougies: Sequence[Candle], call: bool,
     for nom in ("touches", "entrees_deja_offertes"):
         if nom in f:
             ctx[nom] = float(f[nom])
+    cassure = cassure_m1(bougies, call)
+    if cassure is not None:
+        ctx["cassure_m1"] = cassure
     return {k: round(v, 4) for k, v in ctx.items()}
+
+
+def cassure_m1(bougies: Sequence[Candle], call: bool) -> float | None:
+    """1.0 si la touche casse le dernier creux d'une minute (sommet pour une
+    vente) ET que la bougie de signal clôture au-delà ; 0.0 sinon (pas de
+    nouveau creux, ou balayage : clôture revenue). None sans creux confirmé.
+
+    Demandé le 27/12 (« un creux nouveau sur timeframe 1 minute »). Sur les
+    zones de la stratégie, à 15 min : 50,3 % contre 54,1 % au rejeu du 14/10
+    au 26/11, 46,6 % contre 52,3 % sur nos ordres, et 47,7 % contre 53,7 %
+    hors échantillon (06-27/12, hypothèse fixée avant). Hors des zones, le
+    même motif reste à 50 %. Hors de `CARACTERISTIQUES` : les leçons ne le
+    voient pas ; le mode strict l'évite (`plan_demo.motifs_du_mode_strict`).
+    """
+    n = len(bougies)
+    if n < 70:
+        return None
+    # « bas » dans le sens de la zone : le plus bas pour un achat, le plus
+    # haut (en négatif) pour une vente.
+    bas = (lambda c: c.low) if call else (lambda c: -c.high)
+    creux = None
+    # Dernier fractal de 5 bougies confirmé AVANT la touche (3 dernières).
+    for i in range(n - 6, n - 60, -1):
+        if all(bas(bougies[i]) < bas(bougies[j])
+               for j in (i - 2, i - 1, i + 1, i + 2)):
+            creux = bas(bougies[i])
+            break
+    if creux is None:
+        return None
+    touche = min(bas(c) for c in bougies[-3:])
+    cloture = bougies[-1].close if call else -bougies[-1].close
+    return 1.0 if touche < creux and cloture <= creux else 0.0
 
 
 def _prochain_pivot(bougies: Sequence[Candle], call: bool,

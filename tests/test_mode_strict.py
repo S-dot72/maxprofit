@@ -94,11 +94,45 @@ def _retenu(paire="EURUSD_otc", ts=T0, achat=True, **ctx):
 @pytest.mark.parametrize("ctx, motif", [
     ({"marque_heure_evitee": 1.0}, "heure_evitee"),
     ({"marque_contre_heure": 1.0}, "contre_heure"),
-    ({"elan_30m": -3.32}, "elan_30m")])
+    ({"elan_30m": -3.32}, "elan_30m"),
+    ({"cassure_m1": 1.0}, "cassure_m1")])
 def test_apres_deux_pertes_les_cas_lies_a_l_heure_sont_evites(ctx, motif):
     assert P.motifs_du_mode_strict({**LIBRE, **ctx}, 1) == []
     assert P.motifs_du_mode_strict({**LIBRE, **ctx}, 2) == [motif]
     assert P.motifs_du_mode_strict({**LIBRE, **ctx}, 5) == [motif]
+
+
+def _doji(points, call=True):
+    """Bougies sans corps : clôture aux points donnés, mèches de 2 points."""
+    s = 1 if call else -1
+    return [Candle(pair="EURUSD_otc", tf_sec=60, ts_sec=T0 + 60 * i,
+                   open=1.1 + s * 1e-4 * x, high=1.1 + s * 1e-4 * x + 2e-4,
+                   low=1.1 + s * 1e-4 * x - 2e-4, close=1.1 + s * 1e-4 * x,
+                   tick_count=9, complete=True) for i, x in enumerate(points)]
+
+
+#: Un creux d'une minute à 20 (bougie 40), un rebond à 44, puis une rechute.
+VAGUE = ([50 - 0.75 * i for i in range(41)] + [20 + i for i in range(1, 25)]
+         + [44 - 2 * i for i in range(1, 16)])
+
+
+@pytest.mark.parametrize("call", [True, False])
+def test_la_cassure_m1_casse_le_creux_d_une_minute_et_cloture_au_dela(call):
+    """27/12 : « un creux nouveau sur timeframe 1 minute »."""
+    from maxprofit.apprentissage.contexte import cassure_m1, contexte
+    if not call:
+        # en miroir : le sommet d'une minute, cassé par le haut
+        assert cassure_m1(_doji(VAGUE, call=False), False) == 1.0
+        return
+    assert cassure_m1(_doji(VAGUE), True) == 1.0
+    assert contexte(_doji(VAGUE), True)["cassure_m1"] == 1.0
+    # Balayage : passée sous le creux, la dernière bougie clôture au-dessus.
+    assert cassure_m1(_doji(VAGUE[:-1] + [25]), True) == 0.0
+    # Pas de nouveau creux : la rechute s'arrête au-dessus.
+    assert cassure_m1(_doji(VAGUE[:-6] + [30, 30, 30]), True) == 0.0
+    # Trop peu de bougies, ou aucun creux confirmé : on ne dit rien.
+    assert cassure_m1(_doji(VAGUE[-60:]), True) is None
+    assert cassure_m1(_doji([50 - 0.5 * i for i in range(80)]), True) is None
 
 
 def test_l_elan_au_seuil_ou_avec_le_trade_passe():
@@ -203,8 +237,8 @@ def test_le_mode_strict_s_annonce_se_durcit_et_finit(fabriquer):
     assert annonces()[0].startswith(
         "🛡 <b>Mode strict</b> : 2 pertes d'affilée. Le prochain ordre évite "
         "02 h UTC, Contre l'heure en cours, élan 30 min contre le trade "
-        "(sous -3.31). Après 3 pertes, il évitera aussi toute zone déjà "
-        "touchée dans les 90 dernières minutes. Il finit au prochain gain.")
+        "(sous -3.31), cassure M1. Après 3 pertes, il évitera aussi toute "
+        "zone déjà touchée dans les 90 dernières minutes. Il finit au prochain gain.")
     assert "/strict" in annonces()[0]
     c.tour()
     assert len(annonces()) == 2
@@ -493,7 +527,7 @@ def test_strict_analyse_le_mode_depuis_son_lancement(fabriquer, tmp_path):
     texte = strict(c, ouvrir=lambda: open_read_write(base))
     assert "🛡 <b>Mode strict</b> — pas en vigueur (1 perte(s)" in texte
     assert "Après 2 pertes d'affilée, il évite : 02 h UTC, Contre l'heure " \
-        "en cours, élan 30 min contre le trade (sous -3.31)." in texte
+        "en cours, élan 30 min contre le trade (sous -3.31), cassure "         "M1." in texte
     assert "Après 3 : aussi toute zone déjà touchée dans les 90 dernières " \
         "minutes." in texte
     assert ("Sur vos 8 ordres pris hors de lui, il en aurait laissé partir 8 "
