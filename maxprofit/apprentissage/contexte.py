@@ -246,6 +246,16 @@ def contexte(bougies: Sequence[Candle], call: bool,
     cassure = cassure_m1(bougies, call)
     if cassure is not None:
         ctx["cassure_m1"] = cassure
+    # EN OBSERVATION depuis le 27/12 (« tu peux noter la piste »), jamais
+    # appliqué : la distance à l'extrême des 4 dernières heures côté zone (au
+    # plus bas pour un achat, au plus haut pour une vente), en amplitudes.
+    # Au-delà de 10, 27 % de pertes franches contre 20 % au rejeu d'oct.-nov.
+    # et de décembre ; pas en sept.-oct. À trancher sur les ordres à venir.
+    quatre_h = bougies[-240:]
+    if len(quatre_h) >= 200:
+        extreme = (min(c.low for c in quatre_h) if call
+                   else max(c.high for c in quatre_h))
+        ctx["recul_extreme_4h"] = (der.close - extreme) * sens / amplitude
     return {k: round(v, 4) for k, v in ctx.items()}
 
 

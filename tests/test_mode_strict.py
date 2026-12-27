@@ -135,6 +135,18 @@ def test_la_cassure_m1_casse_le_creux_d_une_minute_et_cloture_au_dela(call):
     assert cassure_m1(_doji([50 - 0.5 * i for i in range(80)]), True) is None
 
 
+def test_le_recul_depuis_l_extreme_des_4_heures_est_note():
+    """27/12, en observation : loin de l'extrême 4 h, pertes franches ?"""
+    from maxprofit.apprentissage.contexte import contexte
+    serie = [30] * 150 + VAGUE          # finit au plus bas de 4 h : 14
+    # Plus bas de 4 h : 12 (mèche de 2 points) ; amplitude : 4 points.
+    assert contexte(_doji(serie), True)["recul_extreme_4h"] == 0.5
+    # En vente : le plus haut de 4 h (52) est 38 points au-dessus.
+    assert contexte(_doji(serie), False)["recul_extreme_4h"] == 9.5
+    assert "recul_extreme_4h" not in contexte(_doji(VAGUE), True), \
+        "moins de 200 bougies : pas mesuré"
+
+
 def test_l_elan_au_seuil_ou_avec_le_trade_passe():
     for elan in (-3.31, 0.0, 6.0):
         assert P.motifs_du_mode_strict({**LIBRE, "elan_30m": elan}, 3) == []
