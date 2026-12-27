@@ -264,7 +264,7 @@ def faiblesses(passages: Sequence[Declenchement],
 def texte_de_l_analyse(campagnes: Sequence[Sequence],
                        ecartes: Sequence[SignalEcarte], *, maintenant: int,
                        depuis: int, seuil: int, palier_contacts: int,
-                       etat: str, evite: str,
+                       etat: str, evite: str, evite_ensuite: str,
                        laisse: tuple[int, int, int] | None,
                        libelles: Mapping[str, str]) -> str:
     """Le message de /strict.
@@ -283,8 +283,7 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
 
     lignes = [f"🛡 <b>Mode strict</b> — {etat}",
               f"Après {seuil} pertes d'affilée, il évite : {evite}.",
-              f"Après {palier_contacts} : aussi les 2e et 3e contacts avec la "
-              f"zone."]
+              f"Après {palier_contacts} : aussi {evite_ensuite}."]
     if laisse and laisse[0]:
         lignes.append(
             f"Sur vos {laisse[0]} ordres pris hors de lui, il en aurait "

@@ -332,3 +332,62 @@ ce mode dès son lancement dans le bot pour voir ses faiblesses ».
 cours ne partent plus après 2 pertes : le regard du 31/12 en comptera moins.
 Aucun biais n'est attendu de ce côté : le 25/12, les pertes ne s'enchaînaient
 pas plus que le hasard (z = −0,1 sur 466 ordres).
+
+### Avenant du 27/12 : les contacts comptés comme sur l'image, et `/series`
+
+Demandé par l'utilisateur, images à l'appui :
+
+> « Le bot dit éliminer les contacts multiples en mode strict 2 mais prend
+> encore ce genre de trade. Il dit évaluer la profondeur mais regarde le
+> précédent contact sur l'image. »
+
+**Le défaut.** Le 2e palier lisait `entrees_deja_offertes`, le compteur de la
+stratégie. Il ne compte pas des contacts : il ignore le creux qui a créé la
+zone, les douze minutes suivantes et les mèches. Deux ordres sont ainsi partis
+au 2e palier avec un contact précédent bien visible : EUR/HUF le 26/12 (pas 4)
+et AUDCHF le 27/12 (pas 5, en réalité le 3e contact, six minutes après le
+2e). Les taux « 62, 52 puis 48 % » de l'avenant du 25/12 ne décrivent donc pas
+des contacts.
+
+**Ce qui compte comme un contact** (`apprentissage/contacts.py`) :
+- le n° 1 est le creux (ou le sommet) qui a créé la zone ;
+- une bougie touche la zone quand sa mèche entre dans la bande jaune de
+  l'image (0,02 % du prix), ou vient à moins d'un quart d'amplitude du niveau ;
+- deux contacts sont séparés par un rebond visible, au moins 1,25 amplitude
+  au-delà de ce seuil. Deux minutes de suite sur la zone n'en font qu'un.
+
+Relu sur sept images d'ordres perdus (21, 26 et 27/12), ce compte est celui de
+l'œil.
+
+**La règle corrigée.** Dès 3 pertes d'affilée, la course évite toute zone déjà
+touchée dans les 90 dernières minutes, celles que l'image montre. Le premier
+palier ne change pas. Rien d'autre ne change : stratégie, entrées, échéances
+et mises.
+
+**Ce qu'elle coûte.** ZoneH1 ne joue qu'une zone déjà touchée une fois
+(`touches_requises = 1`) : presque tout signal a un contact précédent. Sur 264
+signaux simulés (marche au hasard), il a plus de 90 minutes dans 12 % des cas,
+plus de 30 minutes dans 35 % ; l'ancien compteur en laissait passer 17 %. Après
+3 pertes, il partira donc encore moins d'ordres. `/strict` donne le compte sur
+les vrais ordres, et le regard du 31/12 en verra moins.
+
+**L'image de l'ordre.** « Ne trace pas un niveau mais deux » : la zone tradée
+en jaune, le niveau à atteindre en bleu, les contacts numérotés. Le niveau à
+atteindre est le sommet (pour un achat) ou le creux (pour une vente) d'où est
+parti le dernier mouvement vers la zone. La légende donne la hauteur entre les
+deux niveaux, ce qu'il reste à parcourir, l'âge du contact précédent et la
+profondeur par rapport à lui.
+
+**`/series`.** « Dans les séries de pertes regarde ce qui nous fait perdre. »
+Douze cas, fixés avec leurs seuils avant d'en lire les comptes
+(`apprentissage/suspects.py`). Pour chacun : les ordres gagnés quand il est là
+et quand il n'y est pas, sur les ordres réels et sur le rejeu.
+- « ⚠ » : il perd des deux côtés, et l'un des deux écarts tient à 95 % même en
+  comptant les douze cas essayés.
+- « 👀 » : un écart passe 95 %, sans être contredit. Sur douze cas, cela arrive
+  par hasard une fois sur deux.
+- Les contacts des ordres passés sont relus dans les bougies d'alors, tant que
+  la base les a.
+
+Ces mesures entrent dans le contexte de chaque ordre. Aucune n'est apprise par
+les leçons, et `/series` n'écarte aucun ordre.

@@ -56,6 +56,9 @@ def _contexte(g: float, fin: int, touches: float = 2.0,
             ctx[c] = float((int(g) + i) % 7)
         else:
             ctx[c] = round(0.5 + g * 1.37 + i * 0.2113, 4)
+    # Mesurées à l'entrée sans être apprises : les contacts (27/12).
+    for i, c in enumerate(CONTEXTE_A_L_ENTREE):
+        ctx.setdefault(c, round(0.9 + g * 1.19 + i * 0.1741, 4))
     ctx["heure_utc"] = float((fin // 3600) % 24)
     ctx["touches"], ctx["entrees_deja_offertes"] = touches, offertes
     return ctx

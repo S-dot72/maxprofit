@@ -480,10 +480,9 @@ def test_l_apprentissage_d_avant_la_penetration_est_refait_au_demarrage():
     from maxprofit.apprentissage.lecons import StatTranche
     from maxprofit.live.apprenti import _mesure_tout
 
-    def avec(*noms, par_contact=None):
-        return SimpleNamespace(statistiques=tuple(
-            StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in noms),
-            par_contact={} if par_contact is None else par_contact)
+    def avec(*noms):
+        return SimpleNamespace(suspects={}, statistiques=tuple(
+            StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in noms))
     assert not _mesure_tout(avec("elan_30m", "mouvement_heure"))
     assert _mesure_tout(avec("elan_30m", "mouvement_heure",
                              "penetration_meche"))
@@ -493,49 +492,53 @@ def test_la_photo_de_l_ordre_montre_la_penetration():
     from maxprofit.live.plan_demo import texte_du_contexte
     s = Signal(pair="EURUSD_otc", direction=Direction.CALL,
                decided_at_ms=T0 * 1000, expiry_sec=900)
-    texte = texte_du_contexte({"touches": 1.0, "penetration_meche": 1.354,
+    texte = texte_du_contexte({"contact_rang": 1.0, "penetration_meche": 1.354,
                                "penetration_cloture": -3.61}, s)
-    assert "1 touche(s) · pénétration : mèches +1.4, clôtures -3.6 ampl." \
-        in texte
+    assert ("1er contact avec la zone · pénétration : mèches +1.4, clôtures "
+            "-3.6 ampl.") in texte
 
 
-# --- le taux par contact avec la zone (20/12) -------------------------------
+# --- le taux par contact avec la zone, compté comme sur l'image (27/12) ------
 
-def _par_contact_exemples():
-    """1er contact : 70 gagnés sur 100 ; 2e : 50 ; 3e : 30."""
+def _par_rang_exemples():
+    """2e contact : 70 gagnés sur 100 ; 3e : 50 ; 4e et 5e : 30 sur 100."""
     sortie = []
-    for k, gagnes in ((0, 70), (1, 50), (2, 30)):
-        for i in range(100):
-            sortie.append(Exemple(T0 + 60 * (100 * k + i), "EURUSD_otc",
-                                  {"entrees_deja_offertes": float(k)},
-                                  i < gagnes))
+    for k, n, gagnes in ((2, 100, 70), (3, 100, 50), (4, 60, 18), (5, 40, 12)):
+        for i in range(n):
+            sortie.append(Exemple(
+                T0 + 60 * (1000 * k + i), "EURUSD_otc",
+                {"contact_rang": float(k), "contact_precedent_min": 5.0 * k},
+                i < gagnes))
     return sortie
 
 
-def test_lecons_donne_le_taux_au_1er_2e_et_3e_contact():
-    a = apprendre(_par_contact_exemples())
-    assert a.par_contact == {0: (100, 70), 1: (100, 50), 2: (100, 30)}
+def test_lecons_donne_le_taux_de_chaque_contact():
+    a = apprendre(_par_rang_exemples())
+    assert a.par_rang == {2: (100, 70), 3: (100, 50), 4: (100, 30)}
     texte = a.resume()
-    assert "Contacts avec la zone</b> (signaux rejoués" in texte
-    lignes = {l.split(" :")[0].strip(): l for l in texte.splitlines()
-              if "contact :" in l}
-    assert lignes["1er contact"].startswith("  1er contact : 70% sur 100")
-    assert "⚠" not in lignes["2e contact"]
-    assert lignes["3e contact"].endswith("⚠"), lignes["3e contact"]
-    # Conservé au passage par la base.
+    assert "Contacts avec la zone</b> (comptés comme sur l'image" in texte
+    assert "\n  2e contact (1er retour sur la zone) : 70% sur 100" in texte
+    lignes = [l for l in texte.splitlines() if "contact" in l and " sur " in l]
+    assert "⚠" not in lignes[1] and lignes[1].startswith("  3e contact : 50%")
+    assert lignes[2].startswith("  4e contact ou plus : 30% sur 100")
+    assert lignes[2].endswith("⚠")
+    # Les cas soupçonnés, comptés sur les mêmes signaux.
+    assert a.suspects["contact_recent"] == (300, 150, 0, 0)
+    assert a.suspects["troisieme_contact"] == (200, 80, 100, 70)
+    # Conservés au passage par la base.
     relu = Apprentissage.from_dict(a.to_dict())
-    assert relu.par_contact == a.par_contact
-    assert Apprentissage.from_dict({}).par_contact is None
+    assert relu.par_rang == a.par_rang and relu.suspects == a.suspects
+    vieux = Apprentissage.from_dict({"par_contact": {"0": [9, 5]}})
+    assert vieux.par_rang is None and vieux.suspects is None
 
 
-def test_un_apprentissage_sans_le_taux_par_contact_est_refait():
+def test_un_apprentissage_d_avant_les_cas_soupconnes_est_refait():
     from maxprofit.apprentissage.lecons import StatTranche
     from maxprofit.live.apprenti import _mesure_tout
     stats = tuple(StatTranche(Tranche(n, None, 0.0), 100, 0.5) for n in
                   ("elan_30m", "mouvement_heure", "penetration_meche"))
-    assert not _mesure_tout(SimpleNamespace(statistiques=stats,
-                                            par_contact=None))
-    assert _mesure_tout(SimpleNamespace(statistiques=stats, par_contact={}))
+    assert not _mesure_tout(SimpleNamespace(statistiques=stats, suspects=None))
+    assert _mesure_tout(SimpleNamespace(statistiques=stats, suspects={}))
 
 
 def test_le_bilan_donne_le_taux_reel_par_contact():
@@ -545,11 +548,14 @@ def test_le_bilan_donne_le_taux_reel_par_contact():
 
     from maxprofit.live.plan_demo import texte_du_bilan
     ordres = [_ordre(i, g) for i, g in enumerate(
-        [True, True, False, True, False, False])]
-    for e, k in zip(ordres, (0, 0, 0, 1, 1, 2)):
-        e.brut = {"contexte": {"pas": 1, "entrees_deja_offertes": float(k)}}
+        [True, True, False, True, False, False, True])]
+    for e, k in zip(ordres, (2, 2, 2, 3, 3, 6)):
+        e.brut = {"contexte": {"pas": 1, "contact_rang": float(k)}}
+    # Un ordre d'avant le 27/12 : le compteur de la stratégie n'en dit rien.
+    ordres[6].brut = {"contexte": {"pas": 1, "entrees_deja_offertes": 0.0}}
     texte = texte_du_bilan(ordres, int(_t.time()))
-    assert "\n<b>Par contact avec la zone</b>\n1er contact : 2/3 gagnés" \
-        in texte
-    assert "2e contact : 1/2 gagnés" in texte
-    assert "3e contact : 0/1 gagnés" in texte
+    assert ("\n<b>Par contact avec la zone</b> (comptés comme sur l'image, "
+            "ordres depuis le 27/12)\n2e contact (1er retour sur la zone) : "
+            "2/3 gagnés") in texte
+    assert "\n3e contact : 1/2 gagnés" in texte
+    assert "\n4e contact ou plus : 0/1 gagnés" in texte

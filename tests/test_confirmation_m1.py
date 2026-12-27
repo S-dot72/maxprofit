@@ -175,10 +175,15 @@ def test_la_legende_dit_ce_que_le_bot_a_mesure():
     from maxprofit.live.plan_demo import texte_du_contexte
     texte = texte_du_contexte(
         {"mouvement_heure": -2.9, "elan_30m": -6.4, "elan_15m": -4.0,
-         "tendance_h1": 3.1, "entrees_deja_offertes": 2.0, "touches": 3.0},
+         "tendance_h1": 3.1, "entrees_deja_offertes": 2.0, "touches": 3.0,
+         "contact_rang": 3.0, "contact_precedent_min": 6.0,
+         "contact_plus_profond": -0.74, "rebond_sur_chute": 0.44},
         _signal(0, call=False))
     assert "élan 30 min -6.4" in texte and "heure en cours -2.9" in texte
-    assert "2 passage(s)" in texte
+    assert ("🧱 3e contact avec la zone, 6 min après le précédent · va 0.7 "
+            "ampl. moins loin que lui · rebond de 44% de la chute "
+            "d'avant") in texte
+    assert "passage(s)" not in texte and "touche(s)" not in texte
     assert "<" not in texte
 
 

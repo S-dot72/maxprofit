@@ -291,6 +291,7 @@ COMMANDES = [
     ("lecons", "Ce que le bot a appris de l'historique"),
     ("simulation", "Martingale 3 / 2 pas / sans, simulées sur l'historique"),
     ("bilan", "Taux de réussite réel des ordres, par période et par paire"),
+    ("series", "Ce qui nous fait perdre : séries de pertes, pas de martingale, cas par cas"),
     ("strict", "Le mode strict après 2 pertes : ses passages, ce qu'il écarte, ses faiblesses"),
     ("recaler", "Aligner le solde du plan sur celui du broker, même campagne (admin)"),
     ("classement", "Les N meilleures paires à coller dans PAIRES_FIXES ; « épinglées » ou une liste de paires : part du temps au payout maximum"),
@@ -435,6 +436,8 @@ réseau, et de ne jamais devenir l'endroit où une règle métier se glisse.
         self._reprendre: Callable[[str], Awaitable[str]] | None = None
         self._lecons: Callable[[], Awaitable[str]] | None = None
         self._bilan: Callable[[], Awaitable[str]] | None = None
+        #: `/series` : ce qui nous fait perdre (27/12).
+        self._series: Callable[[], Awaitable[str]] | None = None
         #: `/strict` : l'analyse du mode strict (25/12).
         self._strict: Callable[[], Awaitable[str]] | None = None
         #: `/plan` : le plan et ses ordres, sans la collecte (20/12).
@@ -1448,6 +1451,12 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
                 await self.client.envoyer(chat, "Course indisponible.", CLAVIER)
             else:
                 await self.client.envoyer(chat, await self._plan(), CLAVIER)
+        elif _commande(texte) == "series":
+            if self._series is None:
+                await self.client.envoyer(chat, "Course indisponible.",
+                                          CLAVIER)
+            else:
+                await self.client.envoyer(chat, await self._series(), CLAVIER)
         elif _commande(texte) == "strict":
             if self._strict is None:
                 await self.client.envoyer(chat, "Course indisponible.", CLAVIER)

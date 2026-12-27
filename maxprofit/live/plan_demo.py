@@ -62,11 +62,15 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
+from maxprofit.apprentissage.contacts import contacts, niveau_a_atteindre
+from maxprofit.apprentissage.contexte import FENETRE
 from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
+from maxprofit.apprentissage.suspects import CONTACT_VISIBLE_MIN
 from maxprofit.live.mode_strict import (
     SignalEcarte, compte_des_ecartes, duree, texte_de_l_analyse)
 from maxprofit.live.mode_strict import relire as relire_les_ecartes
+from maxprofit.live.series import contextes_relus
 from maxprofit.core.errors import BotError
 from maxprofit.core.market_view import SequenceMarketView
 from maxprofit.core.payout import PLAFOND_PCT, au_plafond
@@ -375,9 +379,16 @@ def mode_strict_actif(maintenant: float | None = None) -> bool:
 #:   et l'élan des 30 dernières minutes sous `MODE_STRICT_ELAN_30M` (contre le
 #:   trade ; 44 % sur 209 signaux rejoués du 20 au 24/12, le seul tiers de
 #:   mouvement prouvé perdant).
-#: - Dès `MODE_STRICT_CONTACTS_APRES_PERTES` (3) : aussi les 2e et 3e contacts
-#:   avec la zone, seul un 1er contact part (rejeu : 62, 52 puis 48 % ; ordres
-#:   réels : 57, 48 puis 47 %).
+#: - Dès `MODE_STRICT_CONTACTS_APRES_PERTES` (3) : aussi toute zone déjà
+#:   touchée dans les `CONTACT_VISIBLE_MIN` dernières minutes, celles de
+#:   l'image envoyée avec l'ordre.
+#:
+#: ⚠ CORRIGÉ LE 27/12, images à l'appui : « Le bot dit éliminer les contacts
+#: multiples en mode strict 2 mais prend encore ce genre de trade ». Le palier
+#: lisait `entrees_deja_offertes`, le compteur de la stratégie : il ignore le
+#: creux qui a créé la zone et les douze minutes suivantes. AUDCHF (pas 5, le
+#: 27/12) partait donc « au 1er contact » alors que c'était le 3e. Les contacts
+#: se comptent maintenant comme sur le graphique (`apprentissage.contacts`).
 #:
 #: ⚠ Choisis APRÈS avoir vu ces chiffres, « du hasard ou pas » : c'est une
 #: décision de l'utilisateur, pas un résultat prouvé. /strict analyse chaque
@@ -420,10 +431,18 @@ def motifs_du_mode_strict(ctx, pertes: int,
     elan = ctx.get("elan_30m")
     if elan is not None and elan < MODE_STRICT_ELAN_30M:
         motifs.append("elan_30m")
-    if pertes >= MODE_STRICT_CONTACTS_APRES_PERTES and \
-            ctx.get("entrees_deja_offertes", 0) >= 1:
-        motifs.append("contact")
+    precedent = ctx.get("contact_precedent_min")
+    if pertes >= MODE_STRICT_CONTACTS_APRES_PERTES and (
+            # Rang 1 : le prix n'a pas quitté la zone depuis qu'elle existe.
+            ctx.get("contact_rang") == 1
+            or (precedent is not None and precedent <= CONTACT_VISIBLE_MIN)):
+        motifs.append("contact_vu")
     return motifs
+
+
+#: Ce que le 2e palier ajoute, en clair.
+ZONE_DEJA_TOUCHEE = (f"toute zone déjà touchée dans les {CONTACT_VISIBLE_MIN} "
+                     f"dernières minutes")
 
 
 def texte_de_ce_que_le_mode_strict_evite(marques: tuple[str, ...]) -> str:
@@ -434,13 +453,15 @@ def texte_de_ce_que_le_mode_strict_evite(marques: tuple[str, ...]) -> str:
         + [f"élan 30 min contre le trade (sous {MODE_STRICT_ELAN_30M:.2f})"])
 
 
-def ordres_que_le_mode_strict_laisse(ordres, marques: tuple[str, ...]
+def ordres_que_le_mode_strict_laisse(contextes, marques: tuple[str, ...]
                                      ) -> tuple[int, int, int]:
     """Ce que les paliers coûtent, lu sur nos ordres : (ordres pris hors du
-    tri, combien seraient partis après 2 pertes, après 3)."""
-    libres = [c for c in map(_contexte_de, ordres)
+    tri, combien seraient partis après 2 pertes, après 3). `contextes` : ceux
+    des ordres, contacts relus (`live.series`) ; sans contacts mesurés, un
+    ordre ne dit rien du 2e palier."""
+    libres = [c for c in contextes
               if c.get(REGIME_DES_MARQUES["contre_heure"])
-              and not c.get("renfort")]
+              and not c.get("renfort") and "contact_rang" in c]
     passent = [sum(not motifs_du_mode_strict(c, n, marques) for c in libres)
                for n in (MODE_STRICT_APRES_PERTES,
                          MODE_STRICT_CONTACTS_APRES_PERTES)]
@@ -1267,6 +1288,13 @@ class CoursePlanDemo:
         self._en_attente: dict[str, tuple] = {}
         #: Les bougies vues au signal joué, pour l'image de l'ordre.
         self._bougies_du_signal: list = []
+        #: Pour l'image : le début de chaque contact avec la zone, et le
+        #: niveau à atteindre (la résistance d'un achat, le support d'une
+        #: vente).
+        self._contacts_du_signal: list[int] = []
+        self._objectif_du_signal: float | None = None
+        #: Les contacts des ordres passés, relus pour /series et /strict.
+        self._contacts_relus: dict[int, dict] = {}
         #: `(png, légende) -> None`, posé par le service : l'image de chaque
         #: ordre, envoyée sur Telegram.
         self._envoyer_image = None
@@ -1613,7 +1641,8 @@ class CoursePlanDemo:
         # avant.
         retenus.sort(key=lambda r: -self.priorite(r[0].pair))
         signal, ctx, fin, bougies = retenus[0]
-        self._bougies_du_signal = list(bougies[-90:])
+        self._bougies_du_signal = list(bougies[-CONTACT_VISIBLE_MIN:])
+        self._lire_les_niveaux(signal, bougies)
         if len(retenus) > 1:
             log.info("%d signaux au même passage : %s retenue (priorité "
                      "%.0f %%), %s laissée(s).", len(retenus), signal.pair,
@@ -1622,6 +1651,25 @@ class CoursePlanDemo:
         self._contexte_du_signal = ctx
         self._fin_bougie_du_signal = fin
         return signal
+
+    def _lire_les_niveaux(self, signal, bougies) -> None:
+        """Pour l'image de l'ordre : les contacts avec la zone, et le niveau à
+        atteindre. Jamais bloquant : sans eux, l'image part quand même."""
+        self._contacts_du_signal, self._objectif_du_signal = [], None
+        niveau = (signal.features or {}).get("niveau")
+        if not niveau:
+            return
+        try:
+            call = signal.direction is Direction.CALL
+            vue = list(bougies[-FENETRE:])
+            amplitude = sum(b.high - b.low for b in vue[-60:]) \
+                / len(vue[-60:]) or 1e-12
+            liste = contacts(vue, call, float(niveau), amplitude)
+            self._contacts_du_signal = [vue[c.debut].ts_sec for c in liste]
+            self._objectif_du_signal = niveau_a_atteindre(vue, call, liste,
+                                                          amplitude)
+        except Exception:                        # noqa: BLE001
+            log.warning("Niveaux de l'image illisibles", exc_info=True)
 
     def _evaluer_une_bougie(self, paire: str, bougies):
         """La stratégie et ses filtres sur la fenêtre finissant à
@@ -2358,11 +2406,20 @@ class CoursePlanDemo:
             tolerance = getattr(self.strategie.p, "tolerance_pct", 0.02)
             marge = niveau * tolerance / 100 if niveau else 0.0
             bougies = self._bougies_du_signal
-            png = graphique_m1(bougies, niveau, marge, call)
+            objectif = self._objectif_du_signal
+            png = graphique_m1(bougies, niveau, marge, call, objectif=objectif,
+                               contacts=self._contacts_du_signal)
             heure = datetime.fromtimestamp(bougies[-1].ts_sec + 60,
                                            timezone.utc)
             zone = (f"zone {niveau:.5f} ({'support' if call else 'résistance'})"
-                    f" · " if niveau else "")
+                    if niveau else "")
+            if niveau and objectif:
+                hauteur = (ctx or {}).get("hauteur_zones")
+                zone += (f" → à atteindre {objectif:.5f} "
+                         f"({'résistance' if call else 'support'}"
+                         + (f", {hauteur:.1f} ampl. entre les deux"
+                            if hauteur is not None else "") + ")")
+            zone += "\n" if niveau else ""
             legende = (
                 f"📸 <b>{signal.pair}</b> {sens.upper()} {mise:.2f} $ · pas "
                 f"{pas}/{pas_max}\n{zone}entrée {bougies[-1].close:.5f} à "
@@ -2673,7 +2730,7 @@ class CoursePlanDemo:
             motifs = self._motifs_du_tri(ctx, pertes)
             if motifs:
                 self.etat.noter("renfort")
-                if motifs == ["contact"]:
+                if motifs == ["contact_vu"]:
                     self.etat.noter("renfort_contact")
                 if RENFORT_APRES_PERTES is None:
                     self._noter_un_ecarte(retenu, pertes, motifs)
@@ -2751,11 +2808,11 @@ class CoursePlanDemo:
                 f"{n} pertes d'affilée. Le prochain ordre évite "
                 + texte_de_ce_que_le_mode_strict_evite(
                     self.marques_du_mode_strict())
-                + (", et les 2e et 3e contacts avec la zone : seul un 1er "
-                   "contact part, l'attente peut être longue."
+                + (f", et {ZONE_DEJA_TOUCHEE} : le contact précédent se voit "
+                   f"sur l'image. L'attente peut être longue."
                    if contacts else
                    f". Après {MODE_STRICT_CONTACTS_APRES_PERTES} pertes, il "
-                   f"évitera aussi les 2e et 3e contacts avec la zone.")
+                   f"évitera aussi {ZONE_DEJA_TOUCHEE}.")
                 + " Il finit au prochain gain."
                 + self._pas_en_attente(" La session en cours garde son pas "
                                        "{} jusque-là.")
@@ -2877,7 +2934,7 @@ class CoursePlanDemo:
         return (f"  🛡 mode strict après {self._pertes_vues} pertes "
                 f"d'affilée : le prochain ordre évite "
                 + texte_de_ce_que_le_mode_strict_evite(marques)
-                + (", et les 2e et 3e contacts avec la zone"
+                + (f", et {ZONE_DEJA_TOUCHEE}"
                    if self._pertes_vues >= MODE_STRICT_CONTACTS_APRES_PERTES
                    else ""))
 
@@ -3740,19 +3797,27 @@ def texte_du_contexte(ctx: dict, signal) -> str:
                       f"le sens du trade")
     if "taille_bougie" in ctx:
         entree.append(f"bougie d'entrée ×{ctx['taille_bougie']:.1f}")
-    if "part_parcourue" in ctx:
-        entree.append(f"{ctx['part_parcourue']:.0%} du chemin vers le "
-                      f"prochain sommet/creux déjà fait")
-    if ctx.get("espace_obstacle", 99.0) < 99.0:
+    if "reste_a_atteindre" in ctx:
+        # Vers le niveau bleu de l'image.
+        entree.append(f"il reste {ctx['reste_a_atteindre']:.1f} ampl. jusqu'au "
+                      f"niveau à atteindre")
+    elif ctx.get("espace_obstacle", 99.0) < 99.0:
         entree.append(f"place restante {ctx['espace_obstacle']:.1f} ampl.")
     if entree:
         lignes.append("\n🎯 " + " · ".join(entree))
     zone = []
-    if "entrees_deja_offertes" in ctx:
-        zone.append(f"{ctx['entrees_deja_offertes']:.0f} passage(s) déjà "
-                    f"offert(s) par la zone")
-    if "touches" in ctx:
-        zone.append(f"{ctx['touches']:.0f} touche(s)")
+    if "contact_rang" in ctx:
+        rang = int(ctx["contact_rang"])
+        zone.append(f"{rang}{'er' if rang == 1 else 'e'} contact avec la zone"
+                    + (f", {ctx['contact_precedent_min']:.0f} min après le "
+                       f"précédent" if "contact_precedent_min" in ctx else ""))
+    if "contact_plus_profond" in ctx:
+        de_plus = ctx["contact_plus_profond"]
+        zone.append(f"va {abs(de_plus):.1f} ampl. "
+                    f"{'plus' if de_plus > 0 else 'moins'} loin que lui")
+    if "rebond_sur_chute" in ctx:
+        zone.append(f"rebond de {ctx['rebond_sur_chute']:.0%} de la chute "
+                    f"d'avant")
     if "penetration_meche" in ctx and "penetration_cloture" in ctx:
         zone.append(f"pénétration : mèches {ctx['penetration_meche']:+.1f}, "
                     f"clôtures {ctx['penetration_cloture']:+.1f} ampl.")
@@ -3842,8 +3907,8 @@ def _texte_du_tri(a: dict[str, int]) -> str:
                 f"{a['renfort']} signal(aux) non joué(s) (contre l'heure ou "
                 f"une leçon)")
     return (f" ; mode strict : {a['renfort']} signal(aux) non joué(s)"
-            + (f", dont {a['renfort_contact']} pour le seul contact avec la "
-               f"zone" if a.get("renfort_contact") else ""))
+            + (f", dont {a['renfort_contact']} pour la seule zone déjà "
+               f"touchée" if a.get("renfort_contact") else ""))
 
 
 def _texte_des_marques(a: dict[str, int]) -> str:
@@ -4288,19 +4353,22 @@ def _lignes_renfort(ordres, perdus) -> list[str]:
 
 
 def _lignes_contacts(ordres, ligne) -> list[str]:
-    """Le taux RÉEL au 1er, au 2e, au 3e contact avec la zone (20/12 : « pour
-    le nombre de contact… notre objectif est en jeu »). Le même découpage
-    que /lecons sur les signaux rejoués."""
-    from maxprofit.apprentissage.lecons import rang_du_contact
+    """Le taux RÉEL selon le rang du contact avec la zone, compté comme sur
+    l'image. Jusqu'au 27/12 cette section lisait le compteur de la stratégie,
+    qui n'en compte pas (`apprentissage.contacts`) : ces ordres-là n'ont pas la
+    mesure, /series la relit dans les bougies."""
+    from maxprofit.apprentissage.lecons import RANG_MAX, rang_du_contact
     par_rang: dict[int, list] = {}
     for e in ordres:
-        v = _contexte_de(e).get("entrees_deja_offertes")
+        v = _contexte_de(e).get("contact_rang")
         if v is not None:
-            par_rang.setdefault(int(v), []).append(e)
+            par_rang.setdefault(min(RANG_MAX, int(v)), []).append(e)
     if not par_rang:
         return []
-    return (["\n<b>Par contact avec la zone</b>"]
-            + [ligne(rang_du_contact(k), v)
+    return (["\n<b>Par contact avec la zone</b> (comptés comme sur l'image, "
+             "ordres depuis le 27/12)"]
+            + [ligne(rang_du_contact(k)
+                     + (" ou plus" if k == RANG_MAX else ""), v)
                for k, v in sorted(par_rang.items())])
 
 
@@ -4604,14 +4672,43 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
             f"🛡 Mode strict après {MODE_STRICT_APRES_PERTES} pertes "
             f"d'affilée : évite "
             + texte_de_ce_que_le_mode_strict_evite(marques)
-            + f" ; après {MODE_STRICT_CONTACTS_APRES_PERTES} : aussi les 2e "
-            f"et 3e contacts avec la zone"
+            + f" ; après {MODE_STRICT_CONTACTS_APRES_PERTES} : aussi "
+            f"{ZONE_DEJA_TOUCHEE}"
             + (f" — EN VIGUEUR ({course._pertes_vues} pertes d'affilée)"
                if course._renfort_actif else "")
             + " (/strict l'analyse)")
     if course.recalage is not None:
         lignes.append(course.recalage.ligne())
     return "\n".join(lignes)
+
+
+def series(course, ouvrir=None) -> str:
+    """`/series` : ce qui nous fait perdre, sur SA propre connexion (voir
+    `live.series`)."""
+    if course is None:
+        return "Course indisponible."
+    from pathlib import Path
+
+    from maxprofit.live.series import texte
+    from maxprofit.store.db import open_read_only
+    conn = ouvrir() if ouvrir else open_read_only(Path("lecture"))
+    try:
+        ordres = sorted(
+            (e for e in JournalExecution(conn, course.journal.campagne).toutes(
+                course.campagnes_precedentes)
+             if e.accepte and e.resultat in ("win", "loose")),
+            key=lambda e: e.clic_ts_ms)
+        contextes = contextes_relus(
+            ordres, lambda p, a, b: MarketReader(conn).candles(p, 60, a, b),
+            course._contacts_relus)
+    finally:
+        try:
+            conn.close()
+        except Exception:                        # noqa: BLE001
+            pass
+    appris = course.etat.apprentissage
+    return texte(ordres, contextes, getattr(appris, "suspects", None),
+                 _profit_de)
 
 
 def strict(course, ouvrir=None) -> str:
@@ -4630,6 +4727,12 @@ def strict(course, ouvrir=None) -> str:
     try:
         campagnes = [JournalExecution(conn, c).toutes()
                      for c in (*precedentes, courante)]
+        ordres = [e for liste in campagnes for e in liste
+                  if e.accepte and e.resultat in ("win", "loose")
+                  and _contexte_de(e).get("marquage")]
+        contextes = contextes_relus(
+            ordres, lambda p, a, b: MarketReader(conn).candles(p, 60, a, b),
+            course._contacts_relus)
         # Ceux des campagnes d'avant une relance, dans leur état sauvé ; ceux
         # de la campagne en cours, en mémoire (l'état sauvé a dix minutes).
         ecartes = []
@@ -4647,9 +4750,6 @@ def strict(course, ouvrir=None) -> str:
         except Exception:                        # noqa: BLE001
             pass
     ecartes += list(course.etat.strict_ecartes)
-    ordres = [e for liste in campagnes for e in liste
-              if e.accepte and e.resultat in ("win", "loose")
-              and _contexte_de(e).get("marquage")]
     marques = (course._marques_strictes[1] if course._marques_strictes
                else marques_ou_l_on_perd(ordres))
     n = course._pertes_vues
@@ -4666,9 +4766,11 @@ def strict(course, ouvrir=None) -> str:
         depuis=MODE_STRICT_DEPUIS_UTC, seuil=MODE_STRICT_APRES_PERTES,
         palier_contacts=MODE_STRICT_CONTACTS_APRES_PERTES, etat=etat,
         evite=texte_de_ce_que_le_mode_strict_evite(marques),
-        laisse=ordres_que_le_mode_strict_laisse(ordres, marques),
+        evite_ensuite=ZONE_DEJA_TOUCHEE,
+        laisse=ordres_que_le_mode_strict_laisse(contextes, marques),
         libelles={**dict(MARQUES), "elan_30m": "Élan 30 min contre le trade",
-                  "contact": "2e ou 3e contact avec la zone"})
+                  "contact_vu": "Zone déjà touchée (90 min)",
+                  "contact": "Ancien compteur de contacts (avant le 27/12)"})
 
 
 def bilan(course, ouvrir=None) -> str:
