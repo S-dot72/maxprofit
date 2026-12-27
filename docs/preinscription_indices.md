@@ -10,7 +10,7 @@ Demandé le 27/12 :
 > qu'on arrive à battre le hasard de ce marché binaire »
 
 Paramètres figés : `docs/preinscription_indices.json`, empreinte
-`dd7763c1cfa4f9fc71ece4ee13671306a045759a0be350058b6324ac7e7f783c`
+`2d2dd6d409c473d8ba9ad10d025b367edead79004bab3eac4059ba5944718916`
 (`etude_micro.empreinte`), avant d'avoir lu la moindre donnée réelle. La
 commande refuse de tourner si les paramètres embarqués ne donnent plus cette
 empreinte.
@@ -73,14 +73,18 @@ aveugle.
 - **L'échéance** : celle qui gagnait le plus dans la première moitié, et celle
   qui s'adapte à la distance (15 min jusqu'à 1,7 amplitude, 30 jusqu'à 2,5, 60
   au-delà), jugées dans la seconde.
-- ✅ : retenu par Benjamini-Hochberg à 10 % dans sa famille d'épreuves.
+- ✅ : retenu par Benjamini-Hochberg à 10 % dans sa famille d'épreuves. Les
+  chances se lisent dans la loi de Student, à un degré de liberté par jour. La
+  loi normale, prévue d'abord, donnait trop de faux indices sur des marchés au
+  hasard : elle a été remplacée avant toute lecture de données réelles.
 
 ## Ce que l'étude vaut, essayée sur de faux marchés
 
-- **Douze marchés au hasard** (4 paires, 82 jours chacun) : un seul indice
-  retenu à tort sur 1 060 essayés, et une fois l'entrée du mode strict, à
-  61 % sur une centaine d'entrées. Sur si peu d'entrées, 58 ou 61 % arrivent
-  par chance.
+- **Vingt-quatre marchés au hasard** (4 paires, 82 jours chacun) : 5 indices
+  retenus à tort sur environ 2 100 essayés, dans 4 marchés. L'entrée du mode
+  strict est retenue à tort une fois, à 61 % sur une centaine d'entrées. Un ✅
+  isolé peut donc encore être un hasard : il se revérifie sur les jours
+  d'après.
 - **Un effet caché** (après un fort élan, le marché continue) : trouvé quand la
   tranche gagne 38 à 43 %, pas toujours à 45 %.
 - **Trente paires sur 82 jours au hasard** : 6 587 contacts, aucun indice

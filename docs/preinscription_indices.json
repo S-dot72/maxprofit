@@ -45,10 +45,11 @@
     "causales": "chacune se lit à la clôture de la bougie d'entrée ; un résultat passé n'entre que 15 minutes après son entrée",
     "sans_heure": "aucune mesure de l'heure du jour, aucune ventilation par heure ni par paire (la confirmation EURJPY 22 h reste aveugle)"
   },
+  "epreuves": "partout, erreur type la plus grande des deux, par blocs paire × jour et par jours ; p unilatérale de Student, à autant de degrés de liberté que de jours, moins un",
   "indices": {
     "tranches": "les tiers de la mesure sur la première moitié, ou ses valeurs s'il y en a quatre au plus ; au moins 5 % des contacts chacune",
     "choix": "la tranche au net moyen le plus bas de la première moitié",
-    "test": "sur la seconde moitié, net moyen de cette tranche moins celui des autres contacts ; p unilatérale normale ; erreur type la plus grande des deux, par blocs paire × jour et par jours",
+    "test": "sur la seconde moitié, net moyen de cette tranche moins celui des autres contacts",
     "retenue": "Benjamini-Hochberg à 10 % sur toutes les mesures testées"
   },
   "ensemble": {
