@@ -7,6 +7,7 @@ lancement dans le bot pour voir ses faiblesses »)."""
 from __future__ import annotations
 
 import itertools
+from types import SimpleNamespace
 
 import pytest
 
@@ -303,6 +304,25 @@ def test_il_s_annonce_aussi_sans_ordre_joue(fabriquer):
     assert c.tour() is False
     assert [m[:22] for m in messages] == ["🛡 <b>Mode strict</b> :"]
     assert c.etat.strict_depuis_ts > 0
+
+
+@pytest.mark.parametrize("mode, joue", [
+    ("0", False), ("meme", False), ("suivante", True), ("3", True)])
+def test_le_message_ne_promet_l_englobante_que_si_elle_joue(
+        fabriquer, monkeypatch, mode, joue):
+    """27/12 : réglée sur « 0 », la course entre dès le signal, et le message
+    annonçait quand même l'englobante à chaque mode strict."""
+    monkeypatch.setenv("CONFIRMATION_M1", mode)
+    c, messages = fabriquer()
+    _pertes(c, 2)
+    c.chercher_un_signal = lambda: None
+    c.tour()
+    assert ("englobante M1" in messages[0]) is joue
+    signal = _retenu()[0]
+    sortie = c._confirmer_en_m1(signal.pair, signal, _doji(VAGUE[:-1] + [25]),
+                                SimpleNamespace(now_ms=T0_MS))
+    assert c._renfort_actif and (signal.pair in c._en_attente) is joue
+    assert (sortie is signal) is (mode == "0")
 
 
 def test_coupe_le_mode_strict_ne_s_annonce_pas(fabriquer, monkeypatch):

@@ -1135,7 +1135,11 @@ def mode_confirmation_m1() -> str:
 #: Rejeu, 15 min : 59,3 % (sept.-oct., vérification à l'aveugle), 58,8 %
 #: (14/10-26/11), 58,4 % (06-27/12) ; le retournement actuel, sur les mêmes
 #: signaux : ~50 %, comme nos ordres réels. Environ 4 à 6 entrées par jour.
+#: ⚠ Sans effet quand la course entre dès le signal (`SANS_ATTENTE`), le
+#: réglage de Render le 27/12 : `_confirmer_en_m1` rend la main avant elle.
 STRICT_ENGLOBANTE_BOUGIES = 3
+#: Les réglages de `CONFIRMATION_M1` qui décident sur la bougie du signal.
+SANS_ATTENTE = ("0", "meme")
 
 
 def englobante_m1(call: bool, bougie, precedente) -> bool:
@@ -2892,8 +2896,9 @@ class CoursePlanDemo:
                    f". Après {MODE_STRICT_CONTACTS_APRES_PERTES} pertes, il "
                    f"évitera aussi {ZONE_DEJA_TOUCHEE}.")
                 + " Il finit au prochain gain."
-                + f" Il n'entre que sur une englobante M1, jusqu'à "
-                  f"{STRICT_ENGLOBANTE_BOUGIES} bougies après le signal."
+                + ("" if self.confirmation_m1 in SANS_ATTENTE else
+                   f" Il n'entre que sur une englobante M1, jusqu'à "
+                   f"{STRICT_ENGLOBANTE_BOUGIES} bougies après le signal.")
                 + self._pas_en_attente(" La session en cours garde son pas "
                                        "{} jusque-là.")
                 + "\n/strict montre ce qu'il écarte et ses faiblesses.")

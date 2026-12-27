@@ -2,13 +2,13 @@
   "objet": "Quand un trade part complètement à l'opposé de ce qui était prévu, le passé du marché le disait-il ? L'entrée du mode strict (l'englobante) bat-elle le hasard ? Et quelle échéance faut-il pour atteindre la nouvelle résistance ?",
   "demande": "27/12 : « selon toi pour atteindre la nouvelle résistance quel temps d'échéance choisirais-tu ? pour les trades dans lesquels on perd là où le marché part complètement à l'opposé de ce qu'on avait prévu il faut vérifier s'il n'y a pas un truc dans le passé du marché qui nous donne un indice sur ça, vérifie tout ce qui pourrait nous donner un truc à se mettre sous la dent. Il faut qu'on arrive à battre le hasard de ce marché binaire »",
   "donnees": {
-    "bougies": "candles M1 complètes et payouts, lus sur la relève (ou l'archive) ; un jour divergent est lu sur la base qui en a le plus de lignes ; aucun tick",
+    "bougies": "candles M1 complètes et payouts, sur toutes les bases déclarées qui répondent, les pleines comprises ; chaque jour de chaque paire est lu sur celle qui en a le plus de lignes ; aucun tick",
     "paires": "toutes les paires qui ont des bougies M1 dans la période",
     "debut_utc": "2026-10-06T00:00:00Z",
     "fin": "début du jour UTC du lancement : seuls des jours complets sont lus"
   },
   "population": {
-    "contact": "chaque contact de zone que ZoneH1 retient (fenêtre entière, zone vivante déjà touchée une fois, trois entrées au plus, garde de calibration), confirmé par la bougie suivante, avec sa clôture 15 minutes après l'entrée",
+    "contact": "chaque contact de zone que ZoneH1 retient (fenêtre entière, zone vivante déjà touchée une fois, trois entrées au plus, garde de calibration), entré comme la course entre (`plan_demo._confirmer_en_m1`, selon son réglage CONFIRMATION_M1 : à « 0 », dès la clôture de la bougie du signal), avec sa clôture 15 minutes après l'entrée",
     "joue": "ceux qui vont dans le sens de la tendance H1 : les signaux de la course",
     "tous": "les autres comptent aussi : deux fois plus de cas pour chercher"
   },
@@ -58,7 +58,7 @@
     "test": "sur la seconde moitié : le tiers le mieux noté joué, et le tiers le moins bien noté joué à l'envers, chacun contre 52,0833 % ; Benjamini-Hochberg à 10 % sur les quatre"
   },
   "mode_strict": {
-    "entree": "la règle en service depuis le 27/12 (`plan_demo._confirmer_en_m1`) : la bougie du signal n'est pas une cassure M1, puis une englobante M1 dans le sens du trade parmi les trois bougies suivantes ; un nouveau signal prend la place de celui qui attend",
+    "entree": "la règle décidée le 27/12 (`plan_demo._confirmer_en_m1`, sans effet quand la course entre dès le signal) : la bougie du signal n'est pas une cassure M1, puis une englobante M1 dans le sens du trade parmi les trois bougies suivantes ; un nouveau signal prend la place de celui qui attend",
     "annonce": "59,3 %, 58,8 % et 58,4 % au rejeu qui l'a fait adopter (sept.-oct., 14/10-26/11, 06-27/12)",
     "test": "taux de gain à 15 minutes contre 52,0833 % sur toute la période, pour les signaux de la course et, à part, pour les contacts contre la tendance H1 qu'elle ne joue pas ; Benjamini-Hochberg à 10 % sur les deux"
   },
@@ -71,6 +71,7 @@
     "origine_de_la_courte": "ajoutée le 27/12 devant un trade montré par l'utilisateur, avant d'avoir lu le moindre résultat réel : « le temps d'expiration devait être plus court vu la proximité de la résistance par rapport au point d'entrée du trade » ; le prix y faisait le trajet entre les deux niveaux en 3 à 6 minutes",
     "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, l'échéance adaptée, et l'échéance courte ; Benjamini-Hochberg à 10 % sur les trois. Les contacts de l'échéance courte sont aussi comptés à 15 minutes, pour comparer"
   },
+  "amendement": "27/12, après une première passe sur 507 contacts des 20-26/12, dont les taux ont été lus : elle rejouait la confirmation à la bougie suivante, que la course n'attend pas, et ne lisait que les sept jours recopiés sur les bases neuves. L'entrée rejouée et les bases lues sont corrigées ; aucune mesure, aucun seuil, aucune épreuve n'a changé",
   "interdits": [
     "lecture seule : aucune écriture en base, sortie en CSV seulement",
     "aucun appel à l'exécution des ordres, aucun changement de la course, de la collecte, de ZoneH1, des échéances ni du mode strict",

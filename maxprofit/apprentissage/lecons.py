@@ -298,16 +298,20 @@ class Apprentissage:
 
     # --- ce que l'opérateur lit --------------------------------------------
 
+    @property
+    def _confirmees(self) -> bool:
+        """Les entrées rejouées ont-elles attendu la confirmation M1 ?"""
+        return (self.laboratoire or {}).get("paires_jugees_sur") in (
+            "suivante", "2", "3")
+
     def resume(self) -> str:
         if not self.n:
             return ("🧠 <b>Apprentissage</b> — pas encore d'exemples. "
                     + (self.note or "Premier apprentissage en cours."))
         jour = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime(
             "%d/%m %H:%M")
-        confirmes = (self.laboratoire or {}).get("paires_jugees_sur") in (
-            "suivante", "2", "3")
         quoi = ("entrées confirmées (ce que la course joue) rejouées"
-                if confirmes else "signaux rejoués")
+                if self._confirmees else "signaux rejoués")
         lignes = [
             f"🧠 <b>Apprentissage</b> — {self.n} {quoi} du "
             f"{jour(self.debut_sec)} au {jour(self.fin_sec)} UTC, "
@@ -442,9 +446,10 @@ class Apprentissage:
         que les ordres réels, qui n'en comptent qu'une dizaine par paire."""
         if not self.par_paire:
             return ""
-        lignes = ["<b>Par paire</b> (rejeu de ce que la course joue, "
-                  "confirmation M1 comprise, de la meilleure à la moins "
-                  "bonne ; "
+        lignes = ["<b>Par paire</b> (rejeu "
+                  + ("de ce que la course joue, confirmation M1 comprise"
+                     if self._confirmees else "des signaux") +
+                  ", de la meilleure à la moins bonne ; "
                   "la course y ajoute les ordres réels de /bilan pour choisir "
                   "entre des signaux simultanés ; ⚠ = perdante prouvée à "
                   "95 %, écartée par la course)"]
