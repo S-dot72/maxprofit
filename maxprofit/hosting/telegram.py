@@ -325,6 +325,7 @@ COMMANDES = [
     ("echelles", "Le dernier mouvement annonce-t-il le suivant ? De 5 s à 1 h, aux ticks ; « essai » (admin)"),
     ("imitation", "La méthode des traders des vidéos, codée et testée sur toutes les paires ; « essai » (admin)"),
     ("zones", "Nouvelles zones clés (temps passé au prix, zones respectées trois fois), rebond et cassure ; « essai » (admin)"),
+    ("indices", "Ce que le passé disait avant nos pertes, l'entrée englobante, et l'échéance (admin)"),
     ("transfert", "Transfert sortant de Neon par consommateur (admin)"),
     ("decision", "Décision de production : critères, volumes, dates"),
     ("aide", "Comment ça marche"),
@@ -577,6 +578,13 @@ réseau, et de ne jamais devenir l'endroit où une règle métier se glisse.
         self._engulfing1_en_cours: asyncio.Task | None = None
         self._engulfing1_avancement: Callable[[], str | None] | None = None
         self._engulfing1_veille: asyncio.Task | None = None
+        #: `argument -> (rapport, fichiers)` : les indices d'avant les
+        #: pertes, l'entrée englobante et l'échéance, en tâche de fond.
+        self._indices: Callable[[str], Awaitable[tuple[
+            str, list[tuple[bytes, str, str]]]]] | None = None
+        self._indices_en_cours: asyncio.Task | None = None
+        self._indices_avancement: Callable[[], str | None] | None = None
+        self._indices_veille: asyncio.Task | None = None
         #: Les commandes longues en cours : jeton -> (conversation, libellé),
         #: pour dire à l'arrêt du service lesquelles il interrompt.
         self._en_fond: dict[int, tuple[str, str]] = {}
@@ -985,6 +993,35 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
                         chat, self._graphiques,
                         texte[len("/graphiques"):].strip(),
                         "🖼 Revue des graphiques"))
+        elif texte.startswith("/indices"):
+            if not role.peut_installer_jeton:
+                await self.client.envoyer(chat, RESERVE_ADMIN, CLAVIER)
+            elif self._indices is None:
+                await self.client.envoyer(chat, "Indisponible.", CLAVIER)
+            elif (self._indices_en_cours is not None
+                  and not self._indices_en_cours.done()):
+                point = (self._indices_avancement()
+                         if self._indices_avancement else None)
+                await self.client.envoyer(
+                    chat, "🔎 L'étude des indices est déjà en cours"
+                    + (f" : {point}." if point else "."), CLAVIER)
+            else:
+                await self.client.envoyer(
+                    chat, "🔎 Étude lancée : chaque contact de zone depuis le "
+                    "06/10, sur toutes les paires. Elle cherche ce que le "
+                    "passé disait avant les pertes parties à l'opposé, "
+                    "rejoue l'entrée englobante du mode strict, et mesure "
+                    "l'échéance qu'il faut pour atteindre la nouvelle "
+                    "résistance. Lecture seule, aucun ordre. Compter 10 à 40 "
+                    "minutes ; premier point dans 2 minutes, puis toutes les "
+                    "10.", CLAVIER)
+                self._indices_en_cours = asyncio.create_task(
+                    self._envoyer_en_fond(chat, self._indices,
+                                          texte[len("/indices"):].strip(),
+                                          "🔎 Indices avant les pertes"))
+                self._indices_veille = asyncio.create_task(self._veiller(
+                    chat, self._indices_en_cours, self._indices_avancement,
+                    "🔎 Indices avant les pertes"))
         elif texte.startswith("/engulfing1"):
             # Avant /engulfing, dont le préfixe l'avalerait.
             if not role.peut_installer_jeton:
