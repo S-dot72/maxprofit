@@ -31,7 +31,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import dataclasses
+import functools
 import logging
 import os
 import signal
@@ -372,7 +374,8 @@ async def _servir(args) -> int:
         from maxprofit.store.db import open_read_write
         return open_read_write(cfg.db, reparer=False)
 
-    # Avant que quiconque lise la liste : BTCUSD_otc y cède sa place.
+    # Avant que quiconque lise la liste : les paires inutiles y cèdent leur
+    # place.
     echange = await remplacement.au_demarrage(cfg.paires_fixes,
                                               _ouvrir_en_ecriture)
     cfg = dataclasses.replace(cfg, paires_fixes=echange.paires)
@@ -404,8 +407,7 @@ async def _servir(args) -> int:
             bot._etat = lambda: _resume(superviseur, etat_collecte,
                                         _course.get("sup"), rotation)
             bot._installer_jeton = superviseur.installer_jeton
-            bot._paires = lambda: _paires(superviseur, cfg.db,
-                                          echange.remplacantes)
+            bot._paires = lambda: _paires(superviseur, cfg.db, echange)
             bot._diagnostic = lambda: _diagnostic(superviseur)
             bot._rapatrier = lambda argument: asyncio.to_thread(
                 rapatrier, getattr(_course.get("sup"), "_course", None),
@@ -510,7 +512,8 @@ async def _servir(args) -> int:
             bot._engulfing1_avancement = _engulfing1_avancement
             bot._indices = lambda argument: asyncio.to_thread(
                 _indices, cfg.db,
-                getattr(_course.get("sup"), "_course", None), argument)
+                getattr(_course.get("sup"), "_course", None), argument,
+                [(e.nom, e.url) for e in getattr(rotation, "etats", ())])
             bot._indices_avancement = _indices_avancement
             bot._verifier = lambda argument: asyncio.to_thread(
                 _verifier, cfg.db,
@@ -1430,20 +1433,53 @@ def _engulfing1_avancement() -> str | None:
     return e1.avancement()
 
 
-def _indices(chemin, course, argument: str = "", environ=None,
+def _indices(chemin, course, argument: str = "", declarees=None, environ=None,
              ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
     """`/indices [active]` : ce que le passé du marché disait avant les pertes
     parties à l'opposé, l'entrée du mode strict rejouée partout, et l'échéance
-    qu'il faut pour atteindre la nouvelle résistance ; en lecture seule sur la
-    relève."""
+    qu'il faut pour atteindre la nouvelle résistance.
+
+    En lecture seule, sur toutes les bases qui répondent : les bases neuves
+    n'ont que leurs sept derniers jours, le reste est sur les anciennes.
+    `declarees` : les (nom, url) relevés au démarrage, avant que le choix de la
+    base active ne réécrive `DATABASE_URL` et n'en fasse oublier une."""
     from maxprofit.live import indices as ind
-    return _sur_la_releve(
-        chemin, "active" in argument.lower().split(), "🔎", "indices",
-        "Indices avant les pertes",
-        lambda lue, active, nom: ind.etude(
-            lue, active, course, nom_lecture=nom,
-            version=version_deployee.commit()),
-        environ, ouvrir_url)
+    from maxprofit.store import pool, postgres
+    from maxprofit.store.db import open_read_only
+    environ = os.environ if environ is None else environ
+    ouvrir_url = ouvrir_url or postgres.ouvrir
+    # À lignes égales, la première est lue : la relève ménage l'active.
+    adresses = {} if "active" in argument.lower().split() else {
+        "relève": environ.get(pool.ENV_RELEVE, "")}
+    a_ouvrir = {nom: functools.partial(ouvrir_url, url)
+                for nom, url in adresses.items() if url}
+    a_ouvrir["active"] = functools.partial(open_read_only, chemin)
+    if adresses:
+        connues = {*adresses.values(),
+                   pool.nettoyer_url(environ.get("DATABASE_URL") or "")}
+        for nom, url in declarees or pool.bases_du_pool(environ):
+            if url not in connues:
+                connues.add(url)
+                a_ouvrir[nom] = functools.partial(ouvrir_url, url)
+    pastille, libelle = "🔎", "Indices avant les pertes"
+    with _en_lecture_seule() as ouvrir:
+        bases, illisibles = {}, {}
+        for nom, fabrique in a_ouvrir.items():
+            try:
+                bases[nom] = ouvrir(fabrique)
+            except Exception as erreur:                  # noqa: BLE001
+                log.warning("%s : la base %s ne s'ouvre pas", libelle, nom,
+                            exc_info=True)
+                illisibles[nom] = ("quota épuisé"
+                                   if pool.est_quota(str(erreur))
+                                   else "ne répond pas")
+        try:
+            if not bases:
+                raise BotError("aucune base ne répond")
+            return ind.etude(bases, course, illisibles=illisibles,
+                             version=version_deployee.commit())
+        except Exception as erreur:                      # noqa: BLE001
+            return _impossible(pastille, libelle, erreur)
 
 
 def _indices_avancement() -> str | None:
@@ -1514,10 +1550,8 @@ def _sur_la_releve(chemin, sur_l_active: bool, pastille: str, commande: str,
     et l'active en LECTURE SEULE, et rend `faire(lue, active, nom de la base
     lue)`. Sur l'active seule si demandé ; sans active joignable, la copie
     est dite non vérifiée."""
-    import html
     from maxprofit.store import postgres
     from maxprofit.store.db import open_read_only
-    from maxprofit.store.diagnostic_stockage import lecture_seule
     environ = os.environ if environ is None else environ
     ouvrir_url = ouvrir_url or postgres.ouvrir
     url_releve, nom_lu = (("", "") if sur_l_active
@@ -1526,10 +1560,42 @@ def _sur_la_releve(chemin, sur_l_active: bool, pastille: str, commande: str,
         return (f"{pastille} Aucune relève déclarée ou joignable au "
                 f"démarrage, ni d'autre base lisible. /{commande} active lit "
                 f"tout sur la base active (son quota de transfert)."), []
+    try:
+        with _en_lecture_seule() as ouvrir:
+            try:
+                active = ouvrir(lambda: open_read_only(chemin))
+            except Exception as erreur:                  # noqa: BLE001
+                if sur_l_active:
+                    raise
+                log.warning("%s : l'active ne répond pas (%s) ; copie non "
+                            "vérifiée", libelle, erreur)
+                active = None
+            if sur_l_active:
+                return faire(active, None, "active")
+            releve = ouvrir(lambda: ouvrir_url(url_releve))
+            return faire(releve, active, nom_lu)
+    except Exception as erreur:                          # noqa: BLE001
+        return _impossible(pastille, libelle, erreur)
+
+
+def _impossible(pastille: str, libelle: str, erreur: Exception
+                ) -> tuple[str, list[tuple[bytes, str, str]]]:
+    import html
+    log.error("%s impossible", libelle, exc_info=erreur)
+    cause = (str(erreur).splitlines() or [repr(erreur)])[0][:300]
+    return f"{pastille} {libelle} impossible : {html.escape(cause)}", []
+
+
+@contextlib.contextmanager
+def _en_lecture_seule():
+    """Donne `ouvrir(fabrique)` : la connexion que rend `fabrique`, mise en
+    LECTURE SEULE, et fermée à la sortie du bloc."""
+    from maxprofit.store import postgres
+    from maxprofit.store.diagnostic_stockage import lecture_seule
     ouvertes = []
 
-    def ouvrir(faire):
-        conn = faire()
+    def ouvrir(fabrique):
+        conn = fabrique()
         ouvertes.append(conn)
         lecture_seule(conn)
         if postgres.est_postgres(conn):
@@ -1540,23 +1606,7 @@ def _sur_la_releve(chemin, sur_l_active: bool, pastille: str, commande: str,
         return conn
 
     try:
-        try:
-            active = ouvrir(lambda: open_read_only(chemin))
-        except Exception as erreur:                      # noqa: BLE001
-            if sur_l_active:
-                raise
-            log.warning("%s : l'active ne répond pas (%s) ; copie non "
-                        "vérifiée", libelle, erreur)
-            active = None
-        if sur_l_active:
-            return faire(active, None, "active")
-        releve = ouvrir(lambda: ouvrir_url(url_releve))
-        return faire(releve, active, nom_lu)
-    except Exception as erreur:                          # noqa: BLE001
-        log.exception("%s impossible", libelle)
-        return (f"{pastille} {libelle} impossible : "
-                f"{html.escape((str(erreur).splitlines() or [repr(erreur)])[0][:300])}",
-                [])
+        yield ouvrir
     finally:
         for conn in ouvertes:
             try:
@@ -1741,16 +1791,17 @@ def _pourquoi_absentes(collecteur, souscrites, etats) -> list[str]:
 
 
 async def _paires(superviseur: Superviseur, chemin=None,
-                  remplacantes=None) -> str:
+                  echange=None) -> str:
     """Ce à quoi la collecte est réellement abonnée.
 
     Répond à la question qu'aucun compteur global ne tranche : le collecteur
     tourne peut-être, mais suit-il les bonnes paires ? Le week-end, seules les
     paires OTC cotent, et le seuil de payout peut n'en laisser aucune. Les
     paires épinglées absentes sont listées avec leur dernier relevé.
-    `remplacantes` : {paire choisie par le bot : celle dont elle prend la
-    place} (`hosting.remplacement`).
+    `echange` : les paires que le bot a remplacées au démarrage
+    (`hosting.remplacement.Echange`).
     """
+    remplacantes = echange.remplacantes if echange else {}
     collecteur = superviseur.collecteur
     souscrites = list(getattr(collecteur, "subscribed", []) or [])
     fixes = list(getattr(getattr(collecteur, "cfg", None), "paires_fixes",
@@ -1765,11 +1816,13 @@ async def _paires(superviseur: Superviseur, chemin=None,
                 "paires OTC cotent.")
     lignes = [f"<b>{len(souscrites)} paire(s) suivie(s)</b>", ""]
     lignes += [f"• {nom}" + (f" (remplace {remplacantes[nom]})"
-                              if nom in (remplacantes or {}) else "")
+                              if nom in remplacantes else "")
                for nom in souscrites[:30]]
     if len(souscrites) > 30:
         lignes.append(f"… et {len(souscrites) - 30} autres")
     lignes += _pourquoi_absentes(collecteur, souscrites, etats)
+    if echange and echange.a_coller:
+        lignes += ["", echange.a_coller]
     return "\n".join(lignes)
 
 

@@ -1,9 +1,9 @@
 """
 /indices (recherche isolée) : le gel, le rejeu rapide contre la stratégie, les
-entrées contre celles de la course (à la bougie suivante, et sur l'englobante
-du mode strict), aucune mesure qui lise le futur, le suivi d'une entrée, les
-épreuves sur du hasard et sur un effet caché, l'échéance, une passe de bout en
-bout en lecture seule, et la commande.
+entrées contre celles de la course (à chacun de ses réglages, et sur
+l'englobante du mode strict), aucune mesure qui lise le futur, le suivi d'une
+entrée, les épreuves sur du hasard et sur un effet caché, l'échéance, une passe
+de bout en bout en lecture seule, toutes les bases, et la commande.
 """
 
 from __future__ import annotations
@@ -149,9 +149,13 @@ def _troue(lignes: list[tuple]) -> list[tuple]:
     return [l for k, l in enumerate(lignes) if k not in otees]
 
 
-@pytest.mark.parametrize("strict", [False, True])
-def test_les_entrees_sont_celles_de_la_course(strict, tmp_path, monkeypatch):
-    monkeypatch.setenv("CONFIRMATION_M1", "suivante")
+@pytest.mark.parametrize("mode", [*ind.ENTREES, ind.STRICT])
+def test_les_entrees_sont_celles_de_la_course(mode, tmp_path, monkeypatch):
+    """Bougie par bougie, contre `_confirmer_en_m1`, à chacun de ses réglages.
+    27/12 : réglée sur « 0 », la course entrait dès le signal, et l'étude
+    rejouait l'attente d'une bougie."""
+    strict = mode == ind.STRICT
+    monkeypatch.setenv("CONFIRMATION_M1", "suivante" if strict else mode)
     c = CoursePlanDemo(LecteurFactice(), CourtierFactice([]),
                        JournalExecution(tmp_path / "x.db", campagne="x"),
                        _plan(), ("EURUSD_otc",))
@@ -175,25 +179,27 @@ def test_les_entrees_sont_celles_de_la_course(strict, tmp_path, monkeypatch):
         if joue is not None:
             attendues.append((k, joue.direction is Direction.CALL,
                               joue.features["niveau"]))
-    vues = [(k, x.call, x.niveau) for x, k in ind.entrees(s, signaux, strict)]
-    assert vues == attendues
+    entrees = list(ind.entrees(s, signaux, mode))
+    assert [(k, x.call, x.niveau) for x, k in entrees] == attendues
     assert len(attendues) > (15 if strict else 60)
-    if strict:
-        assert {k - x.i for x, k in ind.entrees(s, signaux, True)} == {1, 2, 3}
+    assert {k - x.i for x, k in entrees} == {
+        "0": {0}, "meme": {0}, "suivante": {1}, "2": {1, 2}}.get(
+            mode, {1, 2, 3})
 
 
 # --------------------------------------------------------------------------- #
 # Rien ne lit le futur
 # --------------------------------------------------------------------------- #
 
-def _toutes(marches) -> list[ind.Cas]:
+def _toutes(marches, mode: str = "0") -> list[ind.Cas]:
     cas, prix = [], []
     for rang, lignes in enumerate(marches):
         s = rr.Serie(lignes)
         payouts = [(T0 - 60, 92.0)] + [
             (T0 + 7200 * k + 100 * rang, 84.0 + 2 * ((k + rang) % 5))
             for k in range(100)]
-        cas += ind.cas_de_la_paire(rang, s, payouts, _garde, lambda: None)
+        cas += ind.cas_de_la_paire(rang, s, payouts, _garde, lambda: None,
+                                   mode)
         colonne = array("f", [math.nan]) * 20000
         for ts, c in zip(s.ts, s.c):
             colonne[(ts - T0) // 60] = c
@@ -306,8 +312,8 @@ def test_les_mesures_contre_une_relecture_brute_arretee_a_l_entree():
     cassees = []
     trouves = rr.contacts_jouables(s, _garde, cassees=cassees)
     cassees.sort()
-    jouees = [y for y in ind.entrees(s, trouves, True)] + [
-        y for y in ind.entrees(s, trouves, False)][::2]
+    jouees = [y for mode, pas in ((ind.STRICT, 1), ("suivante", 3), ("0", 6))
+              for y in list(ind.entrees(s, trouves, mode))[::pas]]
     comparees = 0
     for x, e in jouees:
         m, a, nouveau, ancien = passe.mesures(s, x, e, payouts, cassees)
@@ -680,32 +686,43 @@ def bases(tmp_path_factory):
     conn.commit()
     conn.close()
     shutil.copy(active, releve)
-    return active, releve
+    return {"relève": releve, "active": active}
 
 
-def _passer(bases, **options):
-    empreintes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in bases]
-    a, r = map(open_read_only, bases)
-    espion = Espion(r)
+def _passer(bases, mode: str = "0", enveloppe=lambda nom, conn: conn,
+            **options):
+    """`bases` : les fichiers, par nom."""
+    empreintes = [hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in bases.values()]
+    ouvertes = {nom: open_read_only(p) for nom, p in bases.items()}
+    espions = {nom: Espion(enveloppe(nom, c)) for nom, c in ouvertes.items()}
     try:
-        rapport, fichiers = ind.etude(espion, a, maintenant=FIN + 3600,
-                                      respirer=lambda: None,
-                                      version="abc1234", **options)
+        rapport, fichiers = ind.etude(
+            espions, SimpleNamespace(confirmation_m1=mode),
+            maintenant=FIN + 3600, respirer=lambda: None, version="abc1234",
+            **options)
     finally:
-        a.close()
-        r.close()
+        for c in ouvertes.values():
+            c.close()
     assert [hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in bases] == empreintes, "rien n'est écrit"
-    assert T0 <= min(espion.bornes) and max(espion.bornes) <= FIN
+            for p in bases.values()] == empreintes, "rien n'est écrit"
+    bornes = [b for e in espions.values() for b in e.bornes]
+    assert T0 <= min(bornes) and max(bornes) <= FIN
     assert ind.avancement() is None
     return rapport, {n: c.decode("utf-8").splitlines()
                      for c, n, _ in fichiers}
 
 
-def test_passe_complete(bases, monkeypatch):
+@pytest.mark.parametrize("mode, entree", [("0", "signal"),
+                                          ("suivante", "suivante")])
+def test_passe_complete(bases, monkeypatch, mode, entree):
     monkeypatch.setattr(ind, "MOITIE_MIN", 40)
-    rapport, fichiers = _passer(bases)
-    for morceau in ("Ce que le passé disait avant nos pertes", "3 paires",
+    rapport, fichiers = _passer(bases, mode)
+    assert f"Entrée comme elle : {ind.ENTREES[mode]}." in rapport
+    assert ("votre réglage CONFIRMATION_M1 = 0 la laisse de côté"
+            in rapport) is ("la laisse de côté" in rapport) is (mode == "0")
+    for morceau in ("Ce que le passé disait avant nos pertes",
+                    f"{JOURS} jours de bougies, du 06/10 au 13/10, 3 paires",
                     "1. Les pertes parties à l'opposé", "En miroir",
                     "2. L'entrée du mode strict", "3. L'échéance",
                     "plus court quand elle est proche", "les mêmes à 15 min",
@@ -719,35 +736,119 @@ def test_passe_complete(bases, monkeypatch):
     colonnes = tete.split(";")
     lignes = [dict(zip(colonnes, l.split(";"), strict=True)) for l in lignes]
     assert set(ind.CLES) < set(colonnes)
-    assert {l["entree"] for l in lignes} == {"suivante", "englobante"}
+    assert {l["entree"] for l in lignes} == {entree, "englobante"}
     assert {l["joue_par_la_course"] for l in lignes} == {"oui", "non"}
     assert [l["entree_utc"] for l in lignes] == sorted(
         l["entree_utc"] for l in lignes)
     for l in lignes:
         avant, apres = l["avant"].split(), l["apres"].split()
+        if l["joue_par_la_course"] == "non":
+            assert avant == apres == [], "la moitié du poids du fichier"
+            continue
         assert (len(avant), len(apres)) == (90, 60) and avant[-1] == "0"
         assert float(l["net_15"]) == pytest.approx(int(apres[14]) / 10,
                                                    abs=0.051)
-    suivantes = [(l["paire"], l["entree_utc"]) for l in lignes
-                 if l["entree"] == "suivante"]
+    normales = [(l["paire"], l["entree_utc"]) for l in lignes
+                if l["entree"] == entree]
     for l in lignes[-40:]:
         veille = (datetime.fromisoformat(l["entree_utc"])
                   - timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
         assert int(l["n_24h"]) == sum(
             p == l["paire"] and veille < t < l["entree_utc"]
-            for p, t in suivantes)
+            for p, t in normales)
     notees = [l for l in lignes if l["note"]]
-    assert notees and all(l["ressemblance"] and l["entree"] == "suivante"
+    assert notees and all(l["ressemblance"] and l["entree"] == entree
                           for l in notees)
+    # Dès le signal, sa cassure est déjà la mesure `cassure_m1`.
+    assert any(l["cassure_au_signal"] for l in lignes
+               if l["entree"] == entree) is (mode != "0")
     assert len(fichiers["indices_mesures.csv"]) > 60
     assert len(fichiers["indices_echeances.csv"]) == 1 + 7 * 6
 
 
 def test_trop_peu_de_contacts_le_fichier_part_quand_meme(bases):
-    rapport, fichiers = _passer(bases)
+    rapport, fichiers = _passer(bases, "suivante")
     assert "Analyse impossible : trop peu de contacts" in rapport
     assert list(fichiers) == ["indices_signaux.csv"]
     assert len(fichiers["indices_signaux.csv"]) > 100
+
+
+def _extrait(source: Path, cible: Path, otees: str) -> Path:
+    """Une copie de la base, sans les lignes que `otees` désigne."""
+    shutil.copy(source, cible)
+    conn = open_read_write(cible)
+    for table in ("candles", "payouts"):
+        conn.execute(f"DELETE FROM {table} WHERE {otees}")
+    conn.commit()
+    conn.close()
+    return cible
+
+
+@pytest.fixture(scope="module")
+def eparses(bases, tmp_path_factory):
+    """Les jours comme en vrai : une base pleine arrêtée en plein 5e jour, et
+    deux neuves où la fin a été recopiée, à partir du milieu du 4e."""
+    dossier, tout = tmp_path_factory.mktemp("eparses"), bases["active"]
+    neuve = _extrait(tout, dossier / "neuve.db", f"ts_sec < {T0 + 300000}")
+    conn = open_read_write(neuve)
+    # Un relevé périmé : celui de l'ancienne, plus récent, est le bon.
+    conn.executemany(
+        "INSERT INTO payouts (ts_sec, pair, payout_pct, is_open) VALUES "
+        "(?,?,10,1)", [(T0 - 9000, paire) for paire in PAIRES])
+    conn.commit()
+    conn.close()
+    return {"relève": neuve,
+            "active": shutil.copy(neuve, dossier / "active.db"),
+            "DATABASE_URL_NOVEMBRE": _extrait(
+                tout, dossier / "pleine.db", f"ts_sec >= {T0 + 400000}")}
+
+
+def test_les_bases_eparses_valent_une_base_entiere(bases, eparses):
+    """27/12 : les deux bases neuves n'avaient que leurs sept derniers jours,
+    et l'étude ne lisait qu'elles."""
+    _, entiere = _passer({"active": bases["active"]})
+    rapport, fichiers = _passer(eparses)
+    assert fichiers == entiere
+    tete, *lignes = entiere["indices_signaux.csv"]
+    payout = tete.split(";").index("payout")
+    assert {l.split(";")[payout] for l in lignes} == {"90", "91", "92"}
+    assert ("relève 12 (lecture seule : SQLite (mode=ro)), active 0 (lecture "
+            "seule : SQLite (mode=ro)), DATABASE_URL_NOVEMBRE 12 (") in rapport
+    _, neuves = _passer({n: eparses[n] for n in ("relève", "active")})
+    assert (len(neuves["indices_signaux.csv"])
+            < 0.7 * len(entiere["indices_signaux.csv"]))
+
+
+class _Lache:
+    """Une base qui cesse de répondre après quelques requêtes."""
+
+    def __init__(self, conn, reponses: int) -> None:
+        self.conn, self.reponses = conn, reponses
+
+    def execute(self, sql, *args):
+        self.reponses -= 1
+        if self.reponses < 0:
+            raise OSError("connexion coupée")
+        return self.conn.execute(sql, *args)
+
+
+def test_une_base_qui_lache_se_remplace_ou_se_dit(bases, eparses):
+    _, entiere = _passer({"active": bases["active"]})
+    # Au onzième appel, en pleine lecture : l'active a les mêmes jours.
+    laches = {}
+    rapport, fichiers = _passer(
+        eparses, enveloppe=lambda nom, c: laches.setdefault(
+            nom, _Lache(c, 10 if nom == "relève" else 10 ** 9)),
+        illisibles={"DATABASE_URL_OCTOBRE": "quota épuisé"})
+    assert fichiers == entiere
+    assert laches["relève"].reponses == -1, \
+        "la redemander coûterait dix minutes à chaque fois"
+    pied = rapport.partition("Bases (jours de bougies lus, toutes paires) : ")[2]
+    assert pied.startswith("active ") and (
+        "DATABASE_URL_OCTOBRE illisible (quota épuisé), relève illisible (a "
+        "cessé de répondre). Gel") in pied
+    with pytest.raises(OSError):
+        _passer(eparses, enveloppe=lambda nom, c: _Lache(c, 5))
 
 
 def test_l_avancement_suit_la_passe():
@@ -765,25 +866,61 @@ def test_l_avancement_suit_la_passe():
     assert ind.avancement() is None
 
 
-def test_le_service_et_la_commande(monkeypatch, tmp_path):
+def test_le_service_ouvre_toutes_les_bases_declarees(monkeypatch, tmp_path):
     from maxprofit.hosting import service
-    from maxprofit.store import pool
-    vus = []
+    from maxprofit.store import db, pool, postgres
+    vus, ouvertes, fermees = [], [], []
 
-    def faux(lue, active, course=None, *, nom_lecture, version=None):
-        vus.append(nom_lecture)
+    def faux(bases, course=None, *, illisibles, version=None):
+        vus.append((list(bases), illisibles))
         return "🔎 Indices", []
 
-    monkeypatch.setattr(ind, "etude", faux)
-    chemin = tmp_path / "active.db"
-    open_read_write(chemin).close()
-    texte, _ = service._indices(chemin, None, "")
-    assert "Aucune relève" in texte and "/indices active" in texte
-    texte, _ = service._indices(
-        chemin, None, "", environ={pool.ENV_RELEVE: str(chemin)},
-        ouvrir_url=lambda url: open_read_only(url))
-    assert texte == "🔎 Indices" and vus == ["relève"]
+    class Base:
+        def __init__(self, url):
+            ouvertes.append(url)
+            if "bloquee" in url:
+                raise postgres.PostgresIndisponible(
+                    f"impossible : {postgres.REFUS_DEFINITIFS[0]}")
+            if "morte" in url:
+                raise OSError("aucune réponse")
+            self.url = url
 
+        def close(self):
+            fermees.append(self.url)
+
+    monkeypatch.setattr(ind, "etude", faux)
+    monkeypatch.setattr(db, "open_read_only", lambda chemin: Base("active"))
+    environ = {"DATABASE_URL": "postgres://neuve",
+               pool.ENV_RELEVE: "postgres://releve"}
+    declarees = [(nom, "postgres://" + url) for nom, url in (
+        ("DATABASE_URL", "pleine"), ("DATABASE_URL_A", "neuve"),
+        ("DATABASE_URL_B", "releve"), ("DATABASE_URL_C", "bloquee"),
+        ("DATABASE_URL_D", "morte"))]
+
+    def lancer(argument="", declarees=declarees, environ=environ):
+        for liste in (vus, ouvertes, fermees):
+            liste.clear()
+        return service._indices("chemin", None, argument, declarees, environ,
+                                Base)[0]
+
+    assert lancer() == "🔎 Indices"
+    assert vus == [(["relève", "active", "DATABASE_URL"], {
+        "DATABASE_URL_C": "quota épuisé", "DATABASE_URL_D": "ne répond pas"})]
+    # L'active et la relève ne s'ouvrent pas une seconde fois sous leur nom.
+    assert ouvertes == ["postgres://releve", "active", "postgres://pleine",
+                        "postgres://bloquee", "postgres://morte"]
+    assert fermees == ["postgres://releve", "active", "postgres://pleine"]
+    assert lancer("active") == "🔎 Indices" and vus == [(["active"], {})]
+    # Sans rotation, les bases encore déclarées dans l'environnement.
+    lancer(declarees=(), environ=environ | {
+        "DATABASE_URL_VIEILLE": "postgres://pleine"})
+    assert vus[0][0] == ["relève", "active", "DATABASE_URL_VIEILLE"]
+    monkeypatch.setattr(db, "open_read_only", lambda chemin: Base("morte"))
+    assert lancer("active") == ("🔎 Indices avant les pertes impossible : "
+                                "aucune base ne répond")
+
+
+def test_la_commande(tmp_path):
     from tests.test_telegram import (CHAT, INTRUS, FauxClient, _annuaire,
                                      _bot, _message)
     from maxprofit.hosting.telegram import COMMANDES

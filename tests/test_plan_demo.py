@@ -2679,6 +2679,11 @@ def test_une_paire_sous_le_seuil_par_le_seul_hasard_reste_jouee(course):
     assert c._paire_perdante("AUDNZD_otc") is True
     assert c._paire_perdante("CADJPY_otc") is True
     texte = a.texte_par_paire()
+    # 27/12 : il annonçait la confirmation M1 même quand rien ne l'attend.
+    assert "(rejeu des signaux, de la meilleure à la moins bonne ;" in texte
+    a.laboratoire = {"paires_jugees_sur": "suivante"}
+    assert ("(rejeu de ce que la course joue, confirmation M1 comprise, de la "
+            "meilleure") in a.texte_par_paire()
     assert "AUDNZD : 20% sur 10 (95 % : 6%–51%) ⚠" in texte
     lignes = {ligne.split(" :")[0].strip(): ligne
               for ligne in texte.splitlines()}

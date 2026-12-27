@@ -1011,11 +1011,12 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
             else:
                 await self.client.envoyer(
                     chat, "🔎 Étude lancée : chaque contact de zone depuis le "
-                    "06/10, sur toutes les paires. Elle cherche ce que le "
-                    "passé disait avant les pertes parties à l'opposé, "
+                    "06/10, sur toutes les paires et toutes les bases qui "
+                    "répondent, entré comme la course entre. Elle cherche ce "
+                    "que le passé disait avant les pertes parties à l'opposé, "
                     "rejoue l'entrée englobante du mode strict, et mesure "
                     "l'échéance qu'il faut pour atteindre la nouvelle "
-                    "résistance. Lecture seule, aucun ordre. Compter 10 à 40 "
+                    "résistance. Lecture seule, aucun ordre. Compter 30 à 90 "
                     "minutes ; premier point dans 2 minutes, puis toutes les "
                     "10.", CLAVIER)
                 self._indices_en_cours = asyncio.create_task(

@@ -4,15 +4,17 @@ l'opposé, l'entrée du mode strict (l'englobante) rejouée sur toutes les
 données, et l'échéance qu'il faut pour atteindre la nouvelle résistance.
 RECHERCHE ISOLÉE, LECTURE SEULE.
 
-Protocole figé : `docs/preinscription_indices.json`, écrit avant de lire la
-moindre donnée réelle. La passe refuse de tourner si `PARAMETRES` ne donnent
-plus son empreinte.
+Protocole figé : `docs/preinscription_indices.json`. Mesures, seuils et
+épreuves datent d'avant la moindre donnée réelle ; l'entrée rejouée et les
+bases lues ont été corrigées après une première passe (« amendement »). La
+passe refuse de tourner si `PARAMETRES` ne donnent plus son empreinte.
 
-Une seule lecture des bougies M1 et des payouts, une paire à la fois. Chaque
-contact de zone que la stratégie retient est retrouvé (`rejeu_rapide`), mesuré
-à son entrée (`passe`), puis suivi une heure. La première moitié des jours
-cherche, la seconde vérifie. Rien n'est écrit en base, aucun ordre ; la course
-ne lit rien d'ici.
+Une seule lecture des bougies M1 et des payouts, une paire à la fois, sur
+toutes les bases qui répondent. Chaque contact de zone que la stratégie retient
+est retrouvé (`rejeu_rapide`), entré comme la course entre, mesuré à cet
+instant (`passe`), puis suivi une heure. La première moitié des jours cherche,
+la seconde vérifie. Rien n'est écrit en base, aucun ordre ; la course ne lit
+rien d'ici.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import math
 import time
 from array import array
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import (
     Callable, Iterable, Iterator, Mapping, Sequence)
 from dataclasses import dataclass
@@ -42,6 +44,7 @@ from maxprofit.apprentissage.rejeu_rapide import (
     Contact, Serie, contacts_jouables)
 from maxprofit.core import memoire
 from maxprofit.live import engulfing as en
+from maxprofit.live.etude3 import ConnexionTracee, etat_lecture_seule
 from maxprofit.live.selection3 import PAYOUT_AVANT, PAYOUTS_DU_JOUR
 
 log = logging.getLogger(__name__)
@@ -51,13 +54,13 @@ PARAMETRES: dict[str, Any] = json.loads(r"""
   "objet": "Quand un trade part complètement à l'opposé de ce qui était prévu, le passé du marché le disait-il ? L'entrée du mode strict (l'englobante) bat-elle le hasard ? Et quelle échéance faut-il pour atteindre la nouvelle résistance ?",
   "demande": "27/12 : « selon toi pour atteindre la nouvelle résistance quel temps d'échéance choisirais-tu ? pour les trades dans lesquels on perd là où le marché part complètement à l'opposé de ce qu'on avait prévu il faut vérifier s'il n'y a pas un truc dans le passé du marché qui nous donne un indice sur ça, vérifie tout ce qui pourrait nous donner un truc à se mettre sous la dent. Il faut qu'on arrive à battre le hasard de ce marché binaire »",
   "donnees": {
-    "bougies": "candles M1 complètes et payouts, lus sur la relève (ou l'archive) ; un jour divergent est lu sur la base qui en a le plus de lignes ; aucun tick",
+    "bougies": "candles M1 complètes et payouts, sur toutes les bases déclarées qui répondent, les pleines comprises ; chaque jour de chaque paire est lu sur celle qui en a le plus de lignes ; aucun tick",
     "paires": "toutes les paires qui ont des bougies M1 dans la période",
     "debut_utc": "2026-10-06T00:00:00Z",
     "fin": "début du jour UTC du lancement : seuls des jours complets sont lus"
   },
   "population": {
-    "contact": "chaque contact de zone que ZoneH1 retient (fenêtre entière, zone vivante déjà touchée une fois, trois entrées au plus, garde de calibration), confirmé par la bougie suivante, avec sa clôture 15 minutes après l'entrée",
+    "contact": "chaque contact de zone que ZoneH1 retient (fenêtre entière, zone vivante déjà touchée une fois, trois entrées au plus, garde de calibration), entré comme la course entre (`plan_demo._confirmer_en_m1`, selon son réglage CONFIRMATION_M1 : à « 0 », dès la clôture de la bougie du signal), avec sa clôture 15 minutes après l'entrée",
     "joue": "ceux qui vont dans le sens de la tendance H1 : les signaux de la course",
     "tous": "les autres comptent aussi : deux fois plus de cas pour chercher"
   },
@@ -107,7 +110,7 @@ PARAMETRES: dict[str, Any] = json.loads(r"""
     "test": "sur la seconde moitié : le tiers le mieux noté joué, et le tiers le moins bien noté joué à l'envers, chacun contre 52,0833 % ; Benjamini-Hochberg à 10 % sur les quatre"
   },
   "mode_strict": {
-    "entree": "la règle en service depuis le 27/12 (`plan_demo._confirmer_en_m1`) : la bougie du signal n'est pas une cassure M1, puis une englobante M1 dans le sens du trade parmi les trois bougies suivantes ; un nouveau signal prend la place de celui qui attend",
+    "entree": "la règle décidée le 27/12 (`plan_demo._confirmer_en_m1`, sans effet quand la course entre dès le signal) : la bougie du signal n'est pas une cassure M1, puis une englobante M1 dans le sens du trade parmi les trois bougies suivantes ; un nouveau signal prend la place de celui qui attend",
     "annonce": "59,3 %, 58,8 % et 58,4 % au rejeu qui l'a fait adopter (sept.-oct., 14/10-26/11, 06-27/12)",
     "test": "taux de gain à 15 minutes contre 52,0833 % sur toute la période, pour les signaux de la course et, à part, pour les contacts contre la tendance H1 qu'elle ne joue pas ; Benjamini-Hochberg à 10 % sur les deux"
   },
@@ -120,6 +123,7 @@ PARAMETRES: dict[str, Any] = json.loads(r"""
     "origine_de_la_courte": "ajoutée le 27/12 devant un trade montré par l'utilisateur, avant d'avoir lu le moindre résultat réel : « le temps d'expiration devait être plus court vu la proximité de la résistance par rapport au point d'entrée du trade » ; le prix y faisait le trajet entre les deux niveaux en 3 à 6 minutes",
     "test": "sur la seconde moitié, contre 52,0833 % : l'échéance qui gagnait le plus dans la première, l'échéance adaptée, et l'échéance courte ; Benjamini-Hochberg à 10 % sur les trois. Les contacts de l'échéance courte sont aussi comptés à 15 minutes, pour comparer"
   },
+  "amendement": "27/12, après une première passe sur 507 contacts des 20-26/12, dont les taux ont été lus : elle rejouait la confirmation à la bougie suivante, que la course n'attend pas, et ne lisait que les sept jours recopiés sur les bases neuves. L'entrée rejouée et les bases lues sont corrigées ; aucune mesure, aucun seuil, aucune épreuve n'a changé",
   "interdits": [
     "lecture seule : aucune écriture en base, sortie en CSV seulement",
     "aucun appel à l'exécution des ordres, aucun changement de la course, de la collecte, de ZoneH1, des échéances ni du mode strict",
@@ -128,7 +132,7 @@ PARAMETRES: dict[str, Any] = json.loads(r"""
   ]
 }
 """)
-EMPREINTE = "6501a1b45fac9ff7975596eb50bcb5435a4bf4f582945d478462c17c94d3a9b2"
+EMPREINTE = "2190aa991a1152e6ac81ec97b1ce9e3aa11e6b3e366eced43c3393f0b51e8665"
 
 DEBUT = en._instant(PARAMETRES["donnees"]["debut_utc"])
 ECHEANCES: tuple[int, ...] = tuple(PARAMETRES["echeances"]["minutes"])
@@ -170,17 +174,38 @@ OUI_NON = frozenset({"cassure_m1", "cassure_au_signal", "englobante",
                      "contact_plus_profond", "niveau_inverse",
                      "zigzag_pivot_zone", "week_end"})
 
-SQL_BOUGIES = (
-    "SELECT ts_sec, open, high, low, close, tick_count FROM candles WHERE "
-    "pair = ? AND tf_sec = 60 AND ts_sec >= ? AND ts_sec < ? AND complete = 1 "
-    "ORDER BY ts_sec")
+#: L'entrée du mode strict, à côté des réglages de `CONFIRMATION_M1`.
+STRICT = "strict"
+#: Ce que chaque réglage fait, pour le rapport.
+ENTREES: dict[str, str] = {
+    "0": "dès le signal",
+    "meme": "à la bougie du signal, quand elle retourne la précédente",
+    "suivante": "à la bougie suivante, quand elle retourne celle du signal",
+    "2": "dans les 2 bougies suivantes, à celle qui retourne le signal",
+    "3": "dans les 3 bougies suivantes, à celle qui retourne le signal"}
+
+SQL_DU_JOUR = {
+    "candles": (
+        "SELECT ts_sec, open, high, low, close, tick_count FROM candles WHERE "
+        "pair = ? AND tf_sec = 60 AND ts_sec >= ? AND ts_sec < ? AND "
+        "complete = 1 ORDER BY ts_sec"),
+    "payouts": PAYOUTS_DU_JOUR}
+#: Combien de lignes chaque base a de chaque jour de chaque paire.
+SQL_JOURS = {
+    "candles": (
+        "SELECT pair, ts_sec / 86400, COUNT(*) FROM candles WHERE tf_sec = 60 "
+        "AND complete = 1 AND ts_sec >= ? AND ts_sec < ? "
+        "GROUP BY pair, ts_sec / 86400"),
+    "payouts": (
+        "SELECT pair, ts_sec / 86400, COUNT(*) FROM payouts WHERE "
+        "ts_sec >= ? AND ts_sec < ? GROUP BY pair, ts_sec / 86400")}
 RESPIRATION_SEC = 0.02
 _NAN = math.nan
 
 
 @dataclass(slots=True)
 class Cas:
-    """Un contact confirmé : ce qu'on savait à l'entrée, et la suite."""
+    """Un contact joué : ce qu'on savait à l'entrée, et la suite."""
 
     paire: int
     ts: int                    # l'entrée, à la clôture de sa bougie
@@ -229,31 +254,101 @@ class Cas:
 
 
 # --------------------------------------------------------------------------- #
+# La lecture, sur toutes les bases
+# --------------------------------------------------------------------------- #
+
+class Lecture:
+    """Où lire chaque jour de chaque paire : sur la base qui en a le plus de
+    lignes, la première nommée à égalité.
+
+    Une base neuve n'a reçu que les sept derniers jours de la précédente ; le
+    reste ne se lit que sur les anciennes, même pleines. Une base qui cesse de
+    répondre est laissée de côté, et ses jours se lisent ailleurs s'ils y
+    sont."""
+
+    def __init__(self, bases: Mapping[str, Any], debut: int, fin: int) -> None:
+        self.debut, self.fin = debut, fin
+        self.bases = {nom: ConnexionTracee(b) for nom, b in bases.items()}
+        #: Ce que la base dit de sa lecture seule, et pourquoi elle est perdue.
+        self.etats: dict[str, str] = {}
+        self.perdues: dict[str, str] = {}
+        #: Les jours de bougies lus sur chaque base, toutes paires confondues.
+        self.lus: Counter[str] = Counter()
+        ou: dict[tuple[str, str, int], list[tuple[int, str]]] = \
+            defaultdict(list)
+        for nom, base in self.bases.items():
+            self.etats[nom] = self._essayer(
+                nom, lambda: etat_lecture_seule(base)) or ""
+            for table, sql in SQL_JOURS.items():
+                for paire, jour, n in self._demander(nom, sql, debut, fin):
+                    ou[table, str(paire), int(jour)].append((int(n), nom))
+        self._ou = {
+            cle: [nom for _, nom in sorted(rangees, key=lambda r: -r[0])]
+            for cle, rangees in ou.items()}
+
+    @property
+    def paires(self) -> list[str]:
+        return sorted({p for table, p, _ in self._ou if table == "candles"})
+
+    @property
+    def jours(self) -> list[int]:
+        """Ceux qui ont des bougies d'au moins une paire."""
+        return sorted({j for table, _, j in self._ou if table == "candles"})
+
+    def _essayer(self, nom: str, faire: Callable[[], Any]) -> Any:
+        if nom in self.perdues:
+            return None
+        try:
+            return faire()
+        except Exception:                                # noqa: BLE001
+            log.warning("/indices : la base %s ne répond plus", nom,
+                        exc_info=True)
+            self.perdues[nom] = "a cessé de répondre"
+            if len(self.perdues) == len(self.bases):
+                raise
+            return None
+
+    def _demander(self, nom: str, sql: str, *valeurs) -> list[tuple]:
+        return self._essayer(nom, lambda: self.bases[nom].execute(
+            sql, valeurs).fetchall()) or []
+
+    def du_jour(self, table: str, paire: str, jour: int) -> list[tuple]:
+        for nom in self._ou.get((table, paire, jour), ()):
+            lignes = self._demander(nom, SQL_DU_JOUR[table], paire,
+                                    jour * 86400, (jour + 1) * 86400)
+            if lignes:
+                self.lus[nom] += table == "candles"
+                return lignes
+        return []
+
+    def payout_d_avant(self, paire: str) -> list[tuple[int, float]]:
+        """Le dernier payout connu avant le premier jour, s'il y en a un."""
+        connus = [(int(ts), float(pct)) for nom in self.bases
+                  for ts, pct in self._demander(nom, PAYOUT_AVANT, paire,
+                                                self.debut)
+                  if pct is not None]
+        return [max(connus)] if connus else []
+
+
+# --------------------------------------------------------------------------- #
 # Une paire
 # --------------------------------------------------------------------------- #
 
-def lire_la_paire(nom: str, debut: int, fin: int, base_de, lue,
-                  respirer: Callable[[], None]
+def lire_la_paire(nom: str, lecture: Lecture, respirer: Callable[[], None]
                   ) -> tuple[Serie, list[tuple[int, float]]]:
     """(bougies M1, changements de payout) d'une paire, jour par jour."""
-    payouts: list[tuple[int, float]] = []
-    premier = lue.execute(PAYOUT_AVANT, (nom, debut)).fetchone()
-    if premier and premier[1] is not None:
-        payouts.append((int(premier[0]), float(premier[1])))
+    payouts = lecture.payout_d_avant(nom)
 
     def bougies() -> Iterator[tuple]:
-        for jour in range(debut // 86400, fin // 86400):
-            bornes = (nom, jour * 86400, (jour + 1) * 86400)
-            for ts, *ohlc, ticks in base_de("candles", nom, jour).execute(
-                    SQL_BOUGIES, bornes).fetchall():
+        for jour in range(lecture.debut // 86400, lecture.fin // 86400):
+            for ts, *ohlc, ticks in lecture.du_jour("candles", nom, jour):
                 try:
                     o, h, l, c = map(float, ohlc)
                 except (TypeError, ValueError):
                     continue
                 if 0 < l <= min(o, c) and max(o, c) <= h:
                     yield int(ts), o, h, l, c, int(ticks or 0)
-            for ts, pct in base_de("payouts", nom, jour).execute(
-                    PAYOUTS_DU_JOUR, bornes).fetchall():
+            for ts, pct in lecture.du_jour("payouts", nom, jour):
                 if pct is not None:
                     payouts.append((int(ts), float(pct)))
             respirer()
@@ -292,16 +387,24 @@ def suite(s: Serie, e: int, call: bool, a: float, nouveau: float | None,
             "touche": minutes(nouveau), "touche_ancienne": minutes(ancien)}
 
 
-def entrees(s: Serie, signaux: Sequence[Contact], strict: bool
+def entrees(s: Serie, signaux: Sequence[Contact], mode: str
             ) -> Iterator[tuple[Contact, int]]:
-    """(signal, bougie d'entrée), comme `plan_demo._confirmer_en_m1` : la
-    bougie suivante retourne celle du signal ; ou, en mode strict, une
-    englobante vient dans les trois bougies, si le signal n'est pas une
-    cassure M1. Un nouveau signal prend la place de celui qui attend."""
+    """(signal, bougie d'entrée), comme `plan_demo._confirmer_en_m1`. `mode` :
+    un réglage de `CONFIRMATION_M1` (voir ENTREES), ou STRICT, l'englobante
+    dans les trois bougies d'un signal qui n'est pas une cassure M1. Un
+    nouveau signal prend la place de celui qui attend."""
     from maxprofit.live.plan_demo import (
-        STRICT_ENGLOBANTE_BOUGIES, englobante_m1, retournement_m1)
-    fenetre = STRICT_ENGLOBANTE_BOUGIES if strict else 1
-    confirme = englobante_m1 if strict else retournement_m1
+        SANS_ATTENTE, STRICT_ENGLOBANTE_BOUGIES, englobante_m1,
+        retournement_m1)
+    if mode in SANS_ATTENTE:
+        for x in signaux:
+            precedente, bougie = s.bougies(x.i - 1, x.i + 1)
+            if mode == "0" or retournement_m1(x.call, bougie, precedente):
+                yield x, x.i
+        return
+    strict = mode == STRICT
+    fenetre = (STRICT_ENGLOBANTE_BOUGIES if strict
+               else 1 if mode == "suivante" else int(mode))
     dates = {x.i for x in signaux}
     prises: set[int] = set()
     for x in signaux:
@@ -311,8 +414,10 @@ def entrees(s: Serie, signaux: Sequence[Contact], strict: bool
             if s.ts[k] > s.ts[x.i] + 60 * fenetre:
                 break
             precedente, bougie = s.bougies(k - 1, k + 1)
-            if s.ts[k] == s.ts[k - 1] + 60 \
-                    and confirme(x.call, bougie, precedente):
+            if (s.ts[k] == s.ts[k - 1] + 60
+                    and englobante_m1(x.call, bougie, precedente)
+                    if strict else
+                    retournement_m1(x.call, bougie, *s.bougies(x.i, x.i + 1))):
                 prises.add(k)
                 yield x, k
                 break
@@ -325,9 +430,9 @@ def cassure_au_signal(s: Serie, x: Contact) -> float | None:
 
 
 def cas_de_la_paire(rang: int, s: Serie, payouts, garde,
-                    respirer: Callable[[], None]) -> list[Cas]:
-    """Chaque entrée d'une paire : à la bougie suivante comme la course, et
-    sur l'englobante comme le mode strict."""
+                    respirer: Callable[[], None], mode: str) -> list[Cas]:
+    """Chaque entrée d'une paire : comme la course, selon son réglage `mode`,
+    et sur l'englobante du mode strict."""
     from maxprofit.live.plan_demo import englobante_m1
     cassees: list[tuple[int, int]] = []
     trouves = contacts_jouables(s, garde, respirer=respirer, cassees=cassees)
@@ -335,7 +440,8 @@ def cas_de_la_paire(rang: int, s: Serie, payouts, garde,
     a_suivre = [
         (x, e, strict) for strict in (False, True) for joue in (True, False)
         for x, e in entrees(s, [x for x in trouves
-                                if x.dans_la_tendance is joue], strict)]
+                                if x.dans_la_tendance is joue],
+                            STRICT if strict else mode)]
     sortie = []
     for q, (x, e, strict) in enumerate(a_suivre):
         if q % 20 == 19:
@@ -346,7 +452,8 @@ def cas_de_la_paire(rang: int, s: Serie, payouts, garde,
             continue
         precedente, bougie = s.bougies(e - 1, e + 1)
         m["englobante"] = float(englobante_m1(x.call, bougie, precedente))
-        cassure = cassure_au_signal(s, x)
+        # Dès le signal, c'est la mesure `cassure_m1` : pas comptée deux fois.
+        cassure = cassure_au_signal(s, x) if e > x.i else None
         if cassure is not None:
             m["cassure_au_signal"] = cassure
         sens, prix = 1 if x.call else -1, s.c[e]
@@ -413,7 +520,7 @@ def croiser(cas: Sequence[Cas], reference: Sequence[Cas],
             noms: Sequence[str], prix: Sequence[array], debut: int,
             respirer: Callable[[], None]) -> None:
     """Pose les mesures qui demandent toutes les paires. `reference` : les
-    contacts entrés à la bougie suivante, dans l'ordre du temps ; un résultat
+    contacts entrés comme la course, dans l'ordre du temps ; un résultat
     n'entre que 15 minutes après son entrée, quand il est connu. `prix` : pour
     chaque paire, ses clôtures minute par minute depuis `debut`."""
     autres = voisines(noms)
@@ -779,8 +886,8 @@ def coupure(cas: Sequence[Cas]) -> int:
 
 def analyser(cas: Sequence[Cas], strictes: Sequence[Cas],
              respirer: Callable[[], None]) -> dict[str, Any]:
-    """`cas` : les contacts entrés à la bougie suivante, dans l'ordre du
-    temps ; `strictes` : ceux du mode strict."""
+    """`cas` : les contacts entrés comme la course, dans l'ordre du temps ;
+    `strictes` : ceux du mode strict."""
     separation = coupure(cas) if cas else 0
     premier = bisect_left([c.ts for c in cas], separation)
     avant, apres = cas[:premier], cas[premier:]
@@ -839,7 +946,7 @@ def _mesurer_memoire() -> None:
         _ETAT["rss_max"] = rss
 
 
-def passer(paires: Sequence[str], debut: int, fin: int, base_de, lue,
+def passer(lecture: Lecture, mode: str,
            respirer: Callable[[], None]) -> list[Cas]:
     """Toutes les entrées de toutes les paires, dans l'ordre du temps."""
     from maxprofit.live.plan_demo import dans_la_plage_de_calibration
@@ -850,12 +957,13 @@ def passer(paires: Sequence[str], debut: int, fin: int, base_de, lue,
             PARAMETRES_PRE_INSCRITS.tolerance_pct, bougies)
     cas: list[Cas] = []
     prix: list[array] = []
+    paires, debut = lecture.paires, lecture.debut
     _ETAT.update(total=len(paires), debut_paires=time.monotonic())
     for rang, nom in enumerate(paires):
         _ETAT.update(etape=f"paire {nom}", faites=rang)
-        s, payouts = lire_la_paire(nom, debut, fin, base_de, lue, respirer)
-        cas += cas_de_la_paire(rang, s, payouts, garde, respirer)
-        colonne = array("f", [_NAN]) * ((fin - debut) // 60)
+        s, payouts = lire_la_paire(nom, lecture, respirer)
+        cas += cas_de_la_paire(rang, s, payouts, garde, respirer, mode)
+        colonne = array("f", [_NAN]) * ((lecture.fin - debut) // 60)
         for ts, c in zip(s.ts, s.c):
             colonne[(ts - debut) // 60] = c
         prix.append(colonne)
@@ -868,14 +976,18 @@ def passer(paires: Sequence[str], debut: int, fin: int, base_de, lue,
     return cas
 
 
-def etude(lue_brute, active_brute, course=None, *,
-          nom_lecture: str = "relève", maintenant: float | None = None,
+def etude(bases: Mapping[str, Any], course=None, *,
+          illisibles: Mapping[str, str] | None = None,
+          maintenant: float | None = None,
           respirer: Callable[[], None] | None = None,
           version: str | None = None
           ) -> tuple[str, list[tuple[bytes, str, str]]]:
-    """(rapport, fichiers). Les deux bases sont déjà en lecture seule ;
-    `active_brute` peut être None."""
+    """(rapport, fichiers). `bases` : les connexions, déjà en lecture seule,
+    par nom ; `illisibles` : celles qui n'ont pas pu s'ouvrir, et pourquoi.
+    L'entrée rejouée est celle que `course` applique."""
+    from maxprofit.live.plan_demo import mode_confirmation_m1
     em.exiger_le_gel(PARAMETRES, EMPREINTE)
+    mode = getattr(course, "confirmation_m1", None) or mode_confirmation_m1()
     pause = respirer or (lambda: time.sleep(RESPIRATION_SEC))
 
     def souffler() -> None:
@@ -889,11 +1001,8 @@ def etude(lue_brute, active_brute, course=None, *,
     _ETAT.update(debut=t0, etape="résumés des bases", faites=0, total=0,
                  contacts=0, rss_depart=memoire.residente())
     try:
-        lue, active, lecture, resume_lue, divergents, base_de = en._bases(
-            lue_brute, active_brute, nom_lecture, DEBUT, fin)
-        paires = sorted({p for table, p, _ in {*resume_lue, *divergents}
-                         if table == "candles"})
-        toutes = passer(paires, DEBUT, fin, base_de, lue, souffler)
+        lecture = Lecture(bases, DEBUT, fin)
+        toutes = passer(lecture, mode, souffler)
         cas = [c for c in toutes if not c.strict]
         strictes = [c for c in toutes if c.strict]
         echec = r = None
@@ -904,16 +1013,13 @@ def etude(lue_brute, active_brute, course=None, *,
             # refaire l'analyse ailleurs.
             log.warning("Analyse de /indices impossible", exc_info=True)
             echec = str(erreur)
-        meta = {"lecture": lecture, "fin": fin, "paires": paires,
-                "divergents": len(divergents), "echec": echec,
-                "requetes": sum(sum(b.requetes.values())
-                                for b in (lue, active) if b is not None),
-                "refusees": sum(b.refusees
-                                for b in (lue, active) if b is not None),
+        meta = {"lecture": lecture, "mode": mode, "echec": echec,
+                "illisibles": {**(illisibles or {}), **lecture.perdues},
                 "temps": time.monotonic() - t0, "version": version,
                 "rss_depart": _ETAT.get("rss_depart"),
                 "rss_max": _ETAT.get("rss_max")}
-        return texte(r, cas, strictes, meta), fichiers(r, toutes, paires)
+        return (texte(r, cas, strictes, meta),
+                fichiers(r, toutes, lecture.paires, mode))
     finally:
         _ETAT.clear()
 
@@ -977,24 +1083,32 @@ def _table_des_echeances(table: Sequence[Mapping[str, Any]]) -> str:
 
 def texte(r: Mapping[str, Any] | None, cas: Sequence[Cas],
           strictes: Sequence[Cas], meta: Mapping[str, Any]) -> str:
+    lecture = meta["lecture"]
+    jours = [en._utc(86400 * j) for j in lecture.jours]
     morceaux = [
         "🔎 <b>Ce que le passé disait avant nos pertes</b> (recherche isolée, "
         "lecture seule)",
-        f"Du {en._utc(DEBUT)} au {en._utc(meta['fin'] - 86400)}, "
-        f"{len(meta['paires'])} paires : {en._entier(len(cas))} contacts de "
+        (f"{len(jours)} jours de bougies, du {jours[0]} au {jours[-1]}, "
+         if jours else "Aucune bougie, ")
+        + f"{len(lecture.paires)} paires : {en._entier(len(cas))} contacts de "
         f"zone rejoués, dont {en._entier(sum(c.joue for c in cas))} signaux de "
-        "la course."]
+        f"la course. Entrée comme elle : {ENTREES[meta['mode']]}."]
     if r is None:
         morceaux.append(f"⚠ Analyse impossible : {html.escape(meta['echec'])}. "
                         "Le fichier des entrées part quand même.")
     else:
-        morceaux += _resultats(r, cas)
-    pied = (f"Bases : " + ", ".join(
-        f"{html.escape(n)} : {html.escape(v)}"
-        for n, v in meta["lecture"].items())
-        + f" ; {meta['divergents']} jours lus sur l'active. Gel "
-        f"{EMPREINTE[:8]}…. Requêtes : {meta['requetes']}, refusées : "
-        f"{meta['refusees']}. Durée : {_fr(meta['temps'] / 60)} min.")
+        morceaux += _resultats(r, cas, meta["mode"])
+    tracees = lecture.bases.values()
+    pied = ("Bases (jours de bougies lus, toutes paires) : " + ", ".join([
+        *(f"{html.escape(n)} {en._entier(lecture.lus[n])} (lecture seule : "
+          f"{html.escape(v)})" for n, v in lecture.etats.items()
+          if n not in lecture.perdues),
+        *(f"{html.escape(n)} illisible ({html.escape(pourquoi)})"
+          for n, pourquoi in meta["illisibles"].items())])
+        + f". Gel {EMPREINTE[:8]}…. Requêtes : "
+        f"{sum(sum(b.requetes.values()) for b in tracees)}, refusées : "
+        f"{sum(b.refusees for b in tracees)}. Durée : "
+        f"{_fr(meta['temps'] / 60)} min.")
     if meta["rss_max"] is not None:
         pied += (f" Mémoire : pic {meta['rss_max']:.0f} Mo (départ "
                  f"{meta['rss_depart'] or 0:.0f} Mo).")
@@ -1003,7 +1117,9 @@ def texte(r: Mapping[str, Any] | None, cas: Sequence[Cas],
     return "\n".join([*morceaux, "", pied])
 
 
-def _resultats(r: Mapping[str, Any], cas: Sequence[Cas]) -> list[str]:
+def _resultats(r: Mapping[str, Any], cas: Sequence[Cas], mode: str
+               ) -> list[str]:
+    from maxprofit.live.plan_demo import SANS_ATTENTE
     indices, strict, ech = r["indices"], r["strict"], r["echeances"]
     suivis = [c for c in cas if c.pour == c.pour]
     pertes = [c.oppose for c in suivis if c.nets[QUINZE] < 0]
@@ -1046,7 +1162,9 @@ def _resultats(r: Mapping[str, Any], cas: Sequence[Cas]) -> list[str]:
         f"{_epreuve(e['ressemblance', 'envers'])}",
         "",
         "<b>2. L'entrée du mode strict</b> (englobante dans les 3 bougies, "
-        "pas de cassure M1), à 15 min :",
+        "pas de cassure M1), à 15 min"
+        + (" ; votre réglage CONFIRMATION_M1 = "
+           f"{mode} la laisse de côté" if mode in SANS_ATTENTE else "") + " :",
         f"• signaux de la course : {_epreuve(strict['course'])}",
         f"• contacts qu'elle ne joue pas (contre la tendance H1) : "
         f"{_epreuve(strict['contre'])}",
@@ -1085,12 +1203,16 @@ def _nombre(x: float) -> str:
     return f"{x:.4g}" if x == x else ""
 
 
-def _signaux(cas: Sequence[Cas], paires: Sequence[str]) -> bytes:
+def _signaux(cas: Sequence[Cas], paires: Sequence[str], mode: str) -> bytes:
     """Une ligne par entrée. `avant` et `apres` : le chemin du prix minute par
     minute, en dixièmes d'amplitude depuis l'entrée, orienté ; « n » : minute
-    absente."""
-    def chemin(v: Sequence[float]) -> str:
-        return " ".join(str(round(10 * x)) if x == x else "n" for x in v)
+    absente. Vides pour un contact que la course ne joue pas : c'est la moitié
+    du poids du fichier."""
+    normale = "signal" if mode == "0" else mode
+
+    def chemin(c: Cas, v: Sequence[float]) -> str:
+        return " ".join(str(round(10 * x)) if x == x else "n"
+                        for x in v) if c.joue else ""
     sortie = io.BytesIO()
 
     def ecrire(cellules: Iterable[str]) -> None:
@@ -1104,17 +1226,18 @@ def _signaux(cas: Sequence[Cas], paires: Sequence[str]) -> bytes:
         ecrire((
             paires[c.paire], en._utc(c.ts, "%Y-%m-%d %H:%M"),
             "achat" if c.call else "vente", "oui" if c.joue else "non",
-            "englobante" if c.strict else "suivante", f"{c.prix:.7g}",
+            "englobante" if c.strict else normale, f"{c.prix:.7g}",
             f"{c.niveau:.7g}", *map(_nombre, (
                 c.amplitude, *c.nets, c.pour, c.contre, c.touche,
                 c.touche_ancienne, c.note, c.ressemblance, *c.m)),
-            chemin(c.avant), chemin(c.apres)))
+            chemin(c, c.avant), chemin(c, c.apres)))
     return sortie.getvalue()
 
 
 def fichiers(r: Mapping[str, Any] | None, cas: Sequence[Cas],
-             paires: Sequence[str]) -> list[tuple[bytes, str, str]]:
-    sortie = [(_signaux(cas, paires), "indices_signaux.csv",
+             paires: Sequence[str], mode: str
+             ) -> list[tuple[bytes, str, str]]:
+    sortie = [(_signaux(cas, paires, mode), "indices_signaux.csv",
                "Une ligne par entrée rejouée : ses mesures, son résultat, le "
                "chemin du prix. À envoyer à Claude pour creuser")]
     if r is None:
