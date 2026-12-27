@@ -63,7 +63,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from maxprofit.apprentissage.contacts import contacts, niveau_a_atteindre
-from maxprofit.apprentissage.contexte import FENETRE
+from maxprofit.apprentissage.contexte import FENETRE, cassure_m1
 from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
 from maxprofit.apprentissage.suspects import CONTACT_VISIBLE_MIN
@@ -1127,6 +1127,29 @@ def mode_confirmation_m1() -> str:
     return "suivante"
 
 
+#: L'ENTRÉE DU MODE STRICT, décidée le 27/12 (« tu as mon feu vert ») : en
+#: mode strict, le signal de zone n'attend plus le retournement de la bougie
+#: suivante mais une ENGLOBANTE dans le sens du trade, jusqu'à 3 bougies
+#: après lui, et seulement si la bougie du signal n'est pas une cassure M1.
+#: Rejeu, 15 min : 59,3 % (sept.-oct., vérification à l'aveugle), 58,8 %
+#: (14/10-26/11), 58,4 % (06-27/12) ; le retournement actuel, sur les mêmes
+#: signaux : ~50 %, comme nos ordres réels. Environ 4 à 6 entrées par jour.
+STRICT_ENGLOBANTE_BOUGIES = 3
+
+
+def englobante_m1(call: bool, bougie, precedente) -> bool:
+    """La bougie va dans le sens du trade, la précédente à l'opposé, et son
+    corps, strictement plus grand, englobe celui de la précédente."""
+    s = 1 if call else -1
+    corps = (bougie.close - bougie.open) * s
+    corps_p = (precedente.open - precedente.close) * s
+    return (corps > corps_p > 0
+            and min(bougie.open, bougie.close)
+            <= min(precedente.open, precedente.close)
+            and max(bougie.open, bougie.close)
+            >= max(precedente.open, precedente.close))
+
+
 def retournement_m1(call: bool, bougie, precedente) -> bool:
     """La bougie va dans le sens du trade ET casse l'extrême de la
     précédente : au-dessus de son plus haut pour un achat, sous son plus bas
@@ -1295,6 +1318,9 @@ class CoursePlanDemo:
         self.mouvement_heure_max: float | None = None
         #: Signaux en attente de leur bougie de confirmation, par paire.
         self._en_attente: dict[str, tuple] = {}
+        #: Le dernier signal confirmé l'a-t-il été par une englobante du
+        #: mode strict (`STRICT_ENGLOBANTE_BOUGIES`) ?
+        self._entree_englobante = False
         #: Les bougies vues au signal joué, pour l'image de l'ordre.
         self._bougies_du_signal: list = []
         #: Pour l'image : le début de chaque contact avec la zone, et le
@@ -1708,6 +1734,13 @@ class CoursePlanDemo:
             return None
         ctx = contexte_du_signal(
             bougies, signal.direction is Direction.CALL, signal.features)
+        # L'englobante, mesurée sur chaque ordre (observation, 27/12) ; et
+        # l'entrée du mode strict, quand c'est elle qui a confirmé.
+        if len(bougies) >= 2:
+            ctx["englobante_m1"] = float(englobante_m1(
+                signal.direction is Direction.CALL, derniere, bougies[-2]))
+        if self._entree_englobante:
+            ctx["entree_englobante"] = 1.0
         if self._contre_l_heure_en_cours(paire, signal, ctx):
             if "contre_heure" in FILTRES_MARQUES:
                 ctx["marque_contre_heure"] = 1.0
@@ -1909,19 +1942,33 @@ class CoursePlanDemo:
             self.etat.noter("non_confirmes")
             return None
         sortie = None
+        self._entree_englobante = False
+        # En mode strict : une englobante, jusqu'à 3 bougies après le signal.
+        strict = self._renfort_actif and RENFORT_APRES_PERTES is None
         attente = self._en_attente.pop(paire, None)
-        fenetre = 1 if self.confirmation_m1 == "suivante" \
-            else int(self.confirmation_m1)
+        if strict:
+            fenetre = STRICT_ENGLOBANTE_BOUGIES
+        else:
+            fenetre = 1 if self.confirmation_m1 == "suivante" \
+                else int(self.confirmation_m1)
         if attente is not None:
             initial, bougie_du_signal = attente
+            call = initial.direction is Direction.CALL
             ecart = (der.ts_sec - bougie_du_signal.ts_sec) // 60
-            if 1 <= ecart <= fenetre and retournement_m1(
-                    initial.direction is Direction.CALL, der,
-                    bougie_du_signal):
+            if strict:
+                confirme = (len(bougies) >= 2
+                            and bougies[-2].ts_sec == der.ts_sec - 60
+                            and englobante_m1(call, der, bougies[-2]))
+            else:
+                confirme = retournement_m1(call, der, bougie_du_signal)
+            if 1 <= ecart <= fenetre and confirme:
                 sortie = replace(initial, decided_at_ms=vue.now_ms,
-                                 reason=initial.reason
-                                 + f" ; confirmé par la bougie M1 n°{ecart}"
-                                   f" après le signal")
+                                 reason=initial.reason + (
+                                     f" ; englobante M1 n°{ecart} après le "
+                                     f"signal (mode strict)" if strict else
+                                     f" ; confirmé par la bougie M1 n°{ecart}"
+                                     f" après le signal"))
+                self._entree_englobante = strict
                 self.etat.noter("confirmes")
             elif 1 <= ecart < fenetre and signal is None:
                 # Encore dans la fenêtre : on attend la bougie suivante.
@@ -1929,7 +1976,12 @@ class CoursePlanDemo:
             else:
                 self.etat.noter("non_confirmes")
         if signal is not None and sortie is None:
-            self._en_attente[paire] = (signal, der)
+            if strict and cassure_m1(
+                    list(bougies[-FENETRE:]),
+                    signal.direction is Direction.CALL) == 1.0:
+                self.etat.noter("strict_cassure")
+            else:
+                self._en_attente[paire] = (signal, der)
         return sortie
 
     def _paire_perdante(self, paire: str) -> bool:
@@ -2823,6 +2875,8 @@ class CoursePlanDemo:
                    f". Après {MODE_STRICT_CONTACTS_APRES_PERTES} pertes, il "
                    f"évitera aussi {ZONE_DEJA_TOUCHEE}.")
                 + " Il finit au prochain gain."
+                + f" Il n'entre que sur une englobante M1, jusqu'à "
+                  f"{STRICT_ENGLOBANTE_BOUGIES} bougies après le signal."
                 + self._pas_en_attente(" La session en cours garde son pas "
                                        "{} jusque-là.")
                 + "\n/strict montre ce qu'il écarte et ses faiblesses.")
