@@ -17,6 +17,7 @@ from maxprofit.live import mode_strict as M
 from maxprofit.live import plan_demo as P
 from maxprofit.live.mode_strict import SignalEcarte
 from maxprofit.live.plan_demo import CoursePlanDemo
+from maxprofit.strategies.zone_h1 import ZoneH1
 
 from test_plan_demo import (PAIRES_TEST, T0_MS, CourtierFactice,
                             LecteurFactice, _plan)
@@ -41,11 +42,12 @@ def fabriquer(tmp_path):
     """Une course dont les résultats sont écrits d'avance, et ses messages."""
     numero = itertools.count()
 
-    def faire(resultats=(), campagne=None):
+    def faire(resultats=(), campagne=None, strategie=None):
         journal = JournalExecution(tmp_path / "exec.db",
                                    campagne=campagne or f"s-{next(numero)}")
         c = CoursePlanDemo(LecteurFactice(), CourtierFactice(list(resultats)),
-                           journal, _plan(sessions=50), PAIRES_TEST)
+                           journal, _plan(sessions=50), PAIRES_TEST,
+                           *([strategie] if strategie else []))
         c.peut_ouvrir = lambda: None
         messages = []
         c._alerter = messages.append
@@ -306,23 +308,31 @@ def test_il_s_annonce_aussi_sans_ordre_joue(fabriquer):
     assert c.etat.strict_depuis_ts > 0
 
 
-@pytest.mark.parametrize("mode, joue", [
-    ("0", False), ("meme", False), ("suivante", True), ("3", True)])
+@pytest.mark.parametrize("mode", ["0", "meme", "suivante", "3"])
+@pytest.mark.parametrize("strategie, joue", [
+    (None, True),
+    (type("Balayage", (ZoneH1,), {"name": "prise_de_liquidite_v1"})(), False)])
 def test_le_message_ne_promet_l_englobante_que_si_elle_joue(
-        fabriquer, monkeypatch, mode, joue):
-    """27/12 : réglée sur « 0 », la course entre dès le signal, et le message
-    annonçait quand même l'englobante à chaque mode strict."""
+        fabriquer, monkeypatch, mode, strategie, joue):
+    """27/12 : réglée sur « 0 », la course entrait dès le signal, et le
+    message annonçait quand même l'englobante à chaque mode strict. Depuis le
+    28/12 (« Active l'entrée englobante en mode strict »), elle joue à tous
+    les réglages — sauf sur une stratégie qui a déjà attendu son
+    retournement."""
     monkeypatch.setenv("CONFIRMATION_M1", mode)
-    c, messages = fabriquer()
+    c, messages = fabriquer(strategie=strategie)
     _pertes(c, 2)
     c.chercher_un_signal = lambda: None
     c.tour()
     assert ("englobante M1" in messages[0]) is joue
+    assert ("englobante M1" in c._ligne_renfort()) is joue
     signal = _retenu()[0]
     sortie = c._confirmer_en_m1(signal.pair, signal, _doji(VAGUE[:-1] + [25]),
                                 SimpleNamespace(now_ms=T0_MS))
     assert c._renfort_actif and (signal.pair in c._en_attente) is joue
-    assert (sortie is signal) is (mode == "0")
+    assert (sortie is signal) is not joue
+    if joue:
+        assert "En attente d'elle : 1 signal(aux)" in c._ligne_renfort()
 
 
 def test_coupe_le_mode_strict_ne_s_annonce_pas(fabriquer, monkeypatch):
@@ -565,7 +575,7 @@ def test_strict_analyse_le_mode_depuis_son_lancement(fabriquer, tmp_path):
     c, _ = fabriquer(campagne="en-cours")
     c.campagnes_precedentes = ("avant", "en-cours")
     for o in (*_serie("PP"), _ordre(2, "loose", palier_strict=2.0),
-              _ordre(3, "win", palier_strict=3.0),
+              _ordre(3, "win", palier_strict=3.0, entree_englobante=1.0),
               _ordre(4, "win", contact_precedent_min=6.0),
               _ordre(5, "loose", renfort=1.0)):
         c.journal.ecrire(o)
@@ -579,16 +589,18 @@ def test_strict_analyse_le_mode_depuis_son_lancement(fabriquer, tmp_path):
         "en cours, élan 30 min contre le trade (sous -3.31), cassure "         "M1." in texte
     assert "Après 3 : aussi toute zone déjà touchée dans les 90 dernières " \
         "minutes." in texte
-    assert ("Sur vos 8 ordres pris hors de lui, il en aurait laissé partir 8 "
-            "après 2 pertes, 7 après 3.") in texte
+    assert ("\nIl n'entre que sur une englobante M1, jusqu'à 3 bougies après "
+            "le signal.\nSur vos 8 ordres pris hors de lui, il en aurait "
+            "laissé partir 8 après 2 pertes, 7 après 3, sans compter "
+            "l'attente de l'englobante.\n") in texte
     assert "<b>Ses passages</b> depuis le 01/01 : 2" in texte
-    assert "1 après 1 perte de plus · 1 coupé(s) par une relance" in texte
+    assert "1 après 1 perte de plus · 1 coupé(s) par un nouveau plan" in texte
     assert "• Attente du 1er ordre : 15 min d'habitude, 15 min au plus" \
         in texte
     assert "• Plus longue série : 3 pertes d'affilée" in texte
     assert "• Gagnés : 1/2, <b>50%</b>" in texte
     assert ("• après 2 pertes : 0/1 gagnés\n• après 3 pertes ou plus : 1/1 "
-            "gagnés") in texte
+            "gagnés\n• entrés sur une englobante : 1/1 gagnés\n") in texte
     assert "5 signal(aux) écarté(s) : 3 auraient perdu, 2 auraient gagné" \
         in texte
     assert "• Bilan de ne pas les avoir joués : +1.2 fois la mise" in texte
@@ -610,6 +622,7 @@ def test_un_tri_trop_serre_est_une_faiblesse_des_le_premier_jour():
         [[]], [], maintenant=T0, depuis=0, seuil=2, palier_contacts=3,
         etat="e", evite="v", evite_ensuite="w",
         laisse=(100, 5, 1), libelles={})
+    assert "partir 5 après 2 pertes, 1 après 3.\n" in texte
     assert "⚠ après 2 pertes, il ne laisse presque rien partir : 5 de" in texte
     assert "⚠ après 3 pertes, il ne laisse presque rien partir : 1 de" in texte
 
@@ -638,7 +651,8 @@ def test_strict_dit_quand_il_est_en_vigueur_ou_coupe(fabriquer, tmp_path,
     assert "— EN VIGUEUR depuis 3 h 10, 3 pertes d'affilée" in strict(
         c, ouvrir=ouvrir)
     plan = texte_du_plan(c)
-    assert "après 3 : aussi toute zone déjà touchée dans les 90" in plan
+    assert ("après 3 : aussi toute zone déjà touchée dans les 90 dernières "
+            "minutes. Il n'entre que sur une englobante M1 — EN") in plan
     assert "— EN VIGUEUR (3 pertes d'affilée) (/strict l'analyse)" in plan
     monkeypatch.setenv("MODE_STRICT", "0")
     assert "— coupé (MODE_STRICT=0 sur Render)" in strict(c, ouvrir=ouvrir)

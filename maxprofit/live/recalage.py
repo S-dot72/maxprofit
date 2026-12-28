@@ -198,14 +198,17 @@ class RecalageDemo:
     """
 
     def __init__(self, courtier, journal, prevenir, *, lecteur=None,
-                 suivre=None, bail=None, lire_points=None, dernier_prix=None,
-                 lire_fixes=None):
+                 suivre=None, bail=None, permis=None, lire_points=None,
+                 dernier_prix=None, lire_fixes=None):
         self.courtier = courtier
         self.journal = journal
         self._prevenir = prevenir
         self._lecteur = lecteur
         self._suivre = suivre or (lambda paire: True)
         self._bail = bail or (lambda: None)
+        #: Faux quand un arrêt de la course est demandé : plus de nouvel
+        #: ordre, mais l'issue des précédents continue d'être notée.
+        self._permis = permis or (lambda: True)
         self._lire_points = lire_points or self._points_en_base
         self._dernier_prix = dernier_prix or self._prix_en_base
         self._lire_fixes = lire_fixes or lire_bce
@@ -310,6 +313,8 @@ class RecalageDemo:
                 return
             if not self._suivre(p):
                 continue
+            if not self._permis():
+                return
             ex = self.courtier.placer(p, sens(ecart).lower(), ECHEANCE_SEC,
                                       mise=MISE)
             ex.brut = {**(ex.brut or {}), "contexte": {

@@ -277,7 +277,7 @@ COMMANDES = [
     ("sessions", "Sessions par jour, ex. /sessions 6 (admin)"),
     ("pas", "Pas de martingale par session, ex. /pas 3 (admin)"),
     ("filtres", "Filtres de qualité des signaux : /filtres qualite (admin)"),
-    ("demarrer", "Lancer la course sur le réglage (admin)"),
+    ("demarrer", "Lancer la course, ou reprendre le plan arrêté (admin)"),
     ("arreter", "Arrêter la course, la collecte continue (admin)"),
     ("paires", "Paires actuellement suivies"),
     ("diag", "Ce que la bibliotheque recoit vraiment (admin)"),
@@ -343,7 +343,7 @@ AIDE = (
     "/configurer — régler pas à pas\n"
     "/configuration — le réglage et sa projection à 30 jours\n"
     "/mode, /compte, /capital, /risque, /sessions — modifier\n"
-    "/demarrer — lancer · /arreter — arrêter\n\n"
+    "/demarrer — lancer ou reprendre · /arreter — arrêter\n\n"
     "<b>Administration</b>\n"
     "/ssid <i>jeton</i> — installer un nouveau jeton de session\n"
     "/operateurs — qui a accès\n"
@@ -411,6 +411,20 @@ def _commande(texte: str) -> str:
     mot = texte[1:].split(maxsplit=1)[0] if texte[1:].strip() else ""
     mot = mot.split("@", 1)[0].lower()
     return mot.replace("é", "e").replace("ê", "e")
+
+
+def _commande_de_pilotage(texte: str) -> tuple[str, str]:
+    """(commande, argument), ou ("", "") si ce n'en est pas une.
+
+    « /arreter_confirmer » vaut « /arreter confirmer » : dans un message,
+    Telegram ne rend cliquable qu'un seul mot, et toucher « /demarrer
+    reprendre » n'envoyait que /demarrer."""
+    mot, _, suite = _commande(texte).partition("_")
+    if mot not in COMMANDES_DE_PILOTAGE:
+        return "", ""
+    morceaux = texte.split(maxsplit=1)
+    reste = morceaux[1] if len(morceaux) > 1 else ""
+    return mot, f"{suite.replace('_', ' ')} {reste}".strip()
 
 
 class BotExploitation:
@@ -1513,10 +1527,8 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
                 await self.client.envoyer(chat, "Course indisponible.", CLAVIER)
             else:
                 await self.client.envoyer(chat, await self._lecons(), CLAVIER)
-        elif _commande(texte) in COMMANDES_DE_PILOTAGE:
-            commande = _commande(texte)
-            morceaux = texte.split(maxsplit=1)
-            argument = morceaux[1] if len(morceaux) > 1 else ""
+        elif _commande_de_pilotage(texte)[0]:
+            commande, argument = _commande_de_pilotage(texte)
             if commande not in ("configuration", "configurer") \
                     and not role.peut_installer_jeton:
                 await self.client.envoyer(chat, RESERVE_ADMIN, CLAVIER)

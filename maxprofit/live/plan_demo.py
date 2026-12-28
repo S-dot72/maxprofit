@@ -1134,12 +1134,21 @@ def mode_confirmation_m1() -> str:
 #: après lui, et seulement si la bougie du signal n'est pas une cassure M1.
 #: Rejeu, 15 min : 59,3 % (sept.-oct., vérification à l'aveugle), 58,8 %
 #: (14/10-26/11), 58,4 % (06-27/12) ; le retournement actuel, sur les mêmes
-#: signaux : ~50 %, comme nos ordres réels. Environ 4 à 6 entrées par jour.
-#: ⚠ Sans effet quand la course entre dès le signal (`SANS_ATTENTE`), le
-#: réglage de Render le 27/12 : `_confirmer_en_m1` rend la main avant elle.
+#: signaux : ~50 %, comme nos ordres réels.
+#: Quel que soit `CONFIRMATION_M1` depuis le 28/12 (« Active l'entrée
+#: englobante en mode strict ») : à « 0 », le réglage de Render, elle était
+#: annoncée et ne jouait jamais.
+#: ⚠ LE TRI DU MODE STRICT S'Y AJOUTE. Du 20 au 26/12, au payout maximum :
+#: 21 englobantes, dont 11 passent le tri après 2 pertes (niveaux évidents non
+#: comptés) et UNE après 3 — les vingt autres suivent un contact de moins de
+#: 90 minutes, que le 2e palier refuse.
 STRICT_ENGLOBANTE_BOUGIES = 3
 #: Les réglages de `CONFIRMATION_M1` qui décident sur la bougie du signal.
 SANS_ATTENTE = ("0", "meme")
+#: En clair, pour Telegram.
+ENTREE_DU_MODE_STRICT = (f"Il n'entre que sur une englobante M1, jusqu'à "
+                         f"{STRICT_ENGLOBANTE_BOUGIES} bougies après le "
+                         f"signal.")
 
 
 def englobante_m1(call: bool, bougie, precedente) -> bool:
@@ -1212,6 +1221,9 @@ class CoursePlanDemo:
         #: Appelé quand un état doit être figé sans attendre la fin du tour.
         #: Posé par `fabriquer_course`, qui seul connaît la connexion.
         self._sauver = None
+        #: `ordre_permis(session_entamee)` : un ordre peut-il partir ? Branché
+        #: par le superviseur (`hosting.course`), qui porte l'arrêt demandé.
+        self.ordre_permis = lambda session_entamee: True
         if mode_univers not in (UNIVERS_EPINGLEES, UNIVERS_PLAFOND):
             raise BotError(
                 f"mode_univers inconnu : {mode_univers!r}. Attendu "
@@ -1299,9 +1311,13 @@ class CoursePlanDemo:
         #: Confirmation M1 : « suivante », « meme » ou « 0 ». La prise de
         #: liquidité porte déjà son retournement : on ne la confirme pas
         #: deux fois.
-        self.confirmation_m1 = (
-            "0" if getattr(self.strategie, "name", "").startswith(
-                "prise_de_liquidite") else mode_confirmation_m1())
+        deja_retournee = getattr(self.strategie, "name", "").startswith(
+            "prise_de_liquidite")
+        self.confirmation_m1 = ("0" if deja_retournee
+                                else mode_confirmation_m1())
+        #: En mode strict, l'ordre attend-il une englobante M1 ? Pour la même
+        #: raison, pas celui d'une prise de liquidité.
+        self.englobante_en_strict = not deja_retournee
         #: `CRITERES` : critères de validation exigés (voir `CRITERES`).
         self.criteres_exiges = criteres_exiges()
         #: Paires que l'utilisateur a retirées de la course.
@@ -1949,13 +1965,19 @@ class CoursePlanDemo:
           du trade et casser l'extrême de la précédente.
         - « 0 » : ZoneH1 seule.
 
+        En mode strict, une englobante M1 remplace le réglage, quel qu'il
+        soit (`STRICT_ENGLOBANTE_BOUGIES`).
+
         Rend le signal à jouer maintenant, ou `None`.
         """
         self._bougie_du_signal = None
-        if self.confirmation_m1 == "0":
+        self._entree_englobante = False
+        strict = self._attend_une_englobante()
+        attente = self._en_attente.pop(paire, None)
+        if self.confirmation_m1 == "0" and not strict:
             return signal
         der = bougies[-1]
-        if self.confirmation_m1 == "meme":
+        if self.confirmation_m1 == "meme" and not strict:
             if signal is None:
                 return None
             if len(bougies) >= 2 and retournement_m1(
@@ -1965,10 +1987,6 @@ class CoursePlanDemo:
             self.etat.noter("non_confirmes")
             return None
         sortie = None
-        self._entree_englobante = False
-        # En mode strict : une englobante, jusqu'à 3 bougies après le signal.
-        strict = self._renfort_actif and RENFORT_APRES_PERTES is None
-        attente = self._en_attente.pop(paire, None)
         if strict:
             fenetre = STRICT_ENGLOBANTE_BOUGIES
         else:
@@ -1993,12 +2011,14 @@ class CoursePlanDemo:
                                      f" après le signal"))
                 self._entree_englobante = strict
                 self._bougie_du_signal = bougie_du_signal
-                self.etat.noter("confirmes")
+                self.etat.noter("strict_englobante" if strict
+                                else "confirmes")
             elif 1 <= ecart < fenetre and signal is None:
                 # Encore dans la fenêtre : on attend la bougie suivante.
                 self._en_attente[paire] = attente
             else:
-                self.etat.noter("non_confirmes")
+                self.etat.noter("strict_sans_englobante" if strict
+                                else "non_confirmes")
         if signal is not None and sortie is None:
             if strict and cassure_m1(
                     list(bougies[-FENETRE:]),
@@ -2007,6 +2027,13 @@ class CoursePlanDemo:
             else:
                 self._en_attente[paire] = (signal, der)
         return sortie
+
+    def _attend_une_englobante(self) -> bool:
+        """Vrai si l'ordre suivant n'entre que sur une englobante M1 : le mode
+        strict est en vigueur, et la stratégie n'a pas déjà attendu son
+        retournement."""
+        return (self.englobante_en_strict and self._renfort_actif
+                and RENFORT_APRES_PERTES is None)
 
     def _paire_perdante(self, paire: str) -> bool:
         """Vrai si la paire perd de façon PROUVÉE (le ⚠ de /apprentissage).
@@ -2364,6 +2391,12 @@ class CoursePlanDemo:
         entree = int(time.time())
         self.etat.trade_en_cours = (
             signal.pair, sens, mise, entree + self.strategie.p.expiry_sec)
+        # ⚠ APRÈS `trade_en_cours`, JAMAIS AVANT. Un arrêt reçu à cet instant
+        # voit l'ordre partir et l'annonce, ou bien il le retient ici : il n'y
+        # a pas de cas où l'on répond « plus aucun ordre » et où il part.
+        if not self.ordre_permis(session.pas_joues > 0):
+            self._ne_pas_envoyer(jeton, "arrêt demandé")
+            return
         try:
             execution = self.courtier.placer(
                 signal.pair, sens, self.strategie.p.expiry_sec, mise=mise)
@@ -2371,12 +2404,7 @@ class CoursePlanDemo:
             # `placer` ne lève qu'AVANT l'envoi (plafonds, prix, payout) : la
             # bibliothèque avale ce qui arrive après, et le courtier en fait
             # un refus. L'ordre n'est donc pas parti.
-            self.etat.trade_en_cours = None
-            try:
-                self.journal.annuler_reservation(
-                    jeton, f"non envoyé : {type(erreur).__name__}: {erreur}")
-            except Exception:                    # noqa: BLE001
-                log.exception("Réservation %s non annulée", jeton)
+            self._ne_pas_envoyer(jeton, f"{type(erreur).__name__}: {erreur}")
             raise
         if self._fin_bougie_du_signal is not None:
             self.delais_clic.append(
@@ -2477,6 +2505,18 @@ class CoursePlanDemo:
                  sens, mise, execution.resultat)
         if etat.terminee:
             self._cloturer_session()
+        else:
+            # Pour l'état enregistré avec ce pas : il gardait le solde d'avant
+            # lui, et la reprise après un arrêt l'annonçait.
+            self.rafraichir_le_solde()
+
+    def _ne_pas_envoyer(self, jeton: str, motif: str) -> None:
+        """La réservation d'un ordre qui n'est pas parti ne bloque plus."""
+        self.etat.trade_en_cours = None
+        try:
+            self.journal.annuler_reservation(jeton, f"non envoyé : {motif}")
+        except Exception:                        # noqa: BLE001
+            log.exception("Réservation %s non annulée", jeton)
 
     def _envoyer_le_graphique(self, signal, sens: str, mise: float, pas: int,
                               pas_max: int, ctx: dict | None = None,
@@ -2508,7 +2548,9 @@ class CoursePlanDemo:
                 f"{heure:%H:%M} UTC · échéance "
                 f"{self.strategie.p.expiry_sec // 60} min"
                 + texte_de_l_ouverture(bougies[-1].close, call, execution)
-                + (f"\nconfirmation M1 : {self.confirmation_m1}"
+                + ("\nentrée sur une englobante M1 (mode strict)"
+                   if (ctx or {}).get("entree_englobante")
+                   else f"\nconfirmation M1 : {self.confirmation_m1}"
                    if self.confirmation_m1 != "0" else "")
                 + texte_du_contexte(ctx or {}, signal))
             self._envoyer_image(png, legende)
@@ -2641,9 +2683,59 @@ class CoursePlanDemo:
         Changer de plan au milieu d'une martingale abandonnerait la mise déjà
         perdue sans lui laisser le pas qui la rattrape.
         """
-        return (self.etat.session is None
-                and self.etat.trade_en_cours is None
-                and not self.attente_confirmation)
+        return self.etat.session is None and not self.ordre_en_vol()
+
+    def ordre_en_vol(self) -> bool:
+        """Un ordre parti, ou peut-être parti, dont l'issue n'est pas connue."""
+        return (self.etat.trade_en_cours is not None
+                or bool(self.attente_confirmation))
+
+    def _session_entamee(self) -> bool:
+        """Au moins un pas joué, et perdu : il lui reste une mise à jouer."""
+        session = self.etat.session
+        return session is not None and session.pas_joues > 0
+
+    def session_en_pause(self) -> str:
+        """Le pas que la reprise retrouvera après un arrêt confirmé."""
+        if not self._session_entamee():
+            return ""
+        session = self.etat.session
+        return (f", au pas {session.pas_joues + 1}/{session.echelle.pas_max} "
+                f"de la session en cours")
+
+    def avant_l_arret(self, confirme: bool) -> str:
+        """Ce qu'il reste à faire avant de s'arrêter, pour l'utilisateur ;
+        vide si rien ne retient la course. `confirme` : plus aucun ordre ne
+        part, même pour finir la session."""
+        vol = self.etat.trade_en_cours
+        ordre = ("Un ordre déjà parti attend son résultat"
+                 if self.attente_confirmation else "")
+        if vol is not None:
+            paire, sens, mise, expire = vol
+            minutes = -(-(expire - int(time.time())) // 60)
+            ordre = (f"L'ordre {paire.replace('_otc', '')} {sens.upper()} "
+                     f"{mise:.2f} $ "
+                     + (f"se termine dans {minutes} min" if minutes > 0
+                        else "attend son résultat"))
+        if confirme:
+            return "" if not ordre else (
+                f"Plus aucun ordre ne part. {ordre} : il sera noté, puis la "
+                f"course s'arrêtera.")
+        session = self.etat.session
+        joues = 0 if session is None else session.pas_joues
+        pas_max = self.pas_max if session is None else session.echelle.pas_max
+        if ordre:
+            if joues + 2 > pas_max:
+                return f"{ordre}, puis la course s'arrêtera."
+            return (f"{ordre}. S'il perd, la course jouera encore le pas "
+                    f"{joues + 2}/{pas_max}, puis s'arrêtera. Pour ne pas "
+                    f"jouer ce pas : /arreter_confirmer")
+        if not joues:
+            return ""
+        return (f"Une session est en cours : son pas {joues + 1}/{pas_max} "
+                f"attend un signal, et la course s'arrêtera après. Pour "
+                f"arrêter tout de suite, sans jouer ce pas : "
+                f"/arreter_confirmer")
 
     def tour(self) -> bool:
         """Un passage : cherche un signal, joue un pas si c'est possible.
@@ -2674,12 +2766,21 @@ class CoursePlanDemo:
         self._annoncer_le_mode_strict()
         if self._un_ordre_reste_a_confirmer():
             return False
+        if not self.ordre_permis(self._session_entamee()):
+            if self.etat.session is not None and not self._session_entamee():
+                # Ouverte par un ordre que le broker a refusé : rien n'y est
+                # engagé, elle ne retient pas l'arrêt.
+                self.etat.session = None
+                self.etat.solde_ouverture_session = None
+                self._sauvegarder()
+            return False
         if self.etat.session is None:
             arret = self.peut_ouvrir()
             if arret is not None:
                 return False
         signal = self.chercher_un_signal()
-        if signal is None:
+        # La recherche dure : un arrêt a pu arriver pendant ce temps.
+        if signal is None or not self.ordre_permis(self._session_entamee()):
             return False
         # ⚠ LA GARANTIE EST ICI, et pas dans `chercher_un_signal`.
         #
@@ -2891,14 +2992,13 @@ class CoursePlanDemo:
                 + texte_de_ce_que_le_mode_strict_evite(
                     self.marques_du_mode_strict())
                 + (f", et {ZONE_DEJA_TOUCHEE} : le contact précédent se voit "
-                   f"sur l'image. L'attente peut être longue."
+                   f"sur l'image. L'attente peut durer plusieurs jours."
                    if contacts else
                    f". Après {MODE_STRICT_CONTACTS_APRES_PERTES} pertes, il "
                    f"évitera aussi {ZONE_DEJA_TOUCHEE}.")
                 + " Il finit au prochain gain."
-                + ("" if self.confirmation_m1 in SANS_ATTENTE else
-                   f" Il n'entre que sur une englobante M1, jusqu'à "
-                   f"{STRICT_ENGLOBANTE_BOUGIES} bougies après le signal.")
+                + (f" {ENTREE_DU_MODE_STRICT}" if self.englobante_en_strict
+                   else "")
                 + self._pas_en_attente(" La session en cours garde son pas "
                                        "{} jusque-là.")
                 + "\n/strict montre ce qu'il écarte et ses faiblesses.")
@@ -3021,7 +3121,10 @@ class CoursePlanDemo:
                 + texte_de_ce_que_le_mode_strict_evite(marques)
                 + (f", et {ZONE_DEJA_TOUCHEE}"
                    if self._pertes_vues >= MODE_STRICT_CONTACTS_APRES_PERTES
-                   else ""))
+                   else "")
+                + (f". {ENTREE_DU_MODE_STRICT} En attente d'elle : "
+                   f"{len(self._en_attente)} signal(aux)"
+                   if self.englobante_en_strict else ""))
 
     def _signaler_un_silence(self) -> None:
         """Prévient UNE fois quand aucun ordre n'est parti depuis
@@ -4007,15 +4110,25 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
 
 def _texte_du_tri(a: dict[str, int]) -> str:
     """Les signaux que le renfort, ou le mode strict, a écartés."""
-    if not a.get("renfort"):
-        return ""
     if RENFORT_APRES_PERTES is not None:
-        return (f" ; renfort après {RENFORT_APRES_PERTES} pertes : "
-                f"{a['renfort']} signal(aux) non joué(s) (contre l'heure ou "
-                f"une leçon)")
-    return (f" ; mode strict : {a['renfort']} signal(aux) non joué(s)"
+        return "" if not a.get("renfort") else (
+            f" ; renfort après {RENFORT_APRES_PERTES} pertes : "
+            f"{a['renfort']} signal(aux) non joué(s) (contre l'heure ou "
+            f"une leçon)")
+    morceaux = []
+    eues = a.get("strict_englobante", 0)
+    attendues = eues + a.get("strict_sans_englobante", 0)
+    if attendues:
+        morceaux.append(f"{attendues} signal(aux) ont attendu une englobante, "
+                        f"{eues} l'ont eue")
+    if a.get("strict_cassure"):
+        morceaux.append(f"{a['strict_cassure']} écarté(s) en cassure M1")
+    if a.get("renfort"):
+        morceaux.append(
+            f"{a['renfort']} signal(aux) non joué(s)"
             + (f", dont {a['renfort_contact']} pour la seule zone déjà "
                f"touchée" if a.get("renfort_contact") else ""))
+    return " ; mode strict : " + ", ".join(morceaux) if morceaux else ""
 
 
 def _texte_des_marques(a: dict[str, int]) -> str:
@@ -4781,6 +4894,8 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
             + texte_de_ce_que_le_mode_strict_evite(marques)
             + f" ; après {MODE_STRICT_CONTACTS_APRES_PERTES} : aussi "
             f"{ZONE_DEJA_TOUCHEE}"
+            + (". Il n'entre que sur une englobante M1"
+               if course.englobante_en_strict else "")
             + (f" — EN VIGUEUR ({course._pertes_vues} pertes d'affilée)"
                if course._renfort_actif else "")
             + " (/strict l'analyse)")
@@ -4874,6 +4989,7 @@ def strict(course, ouvrir=None) -> str:
         palier_contacts=MODE_STRICT_CONTACTS_APRES_PERTES, etat=etat,
         evite=texte_de_ce_que_le_mode_strict_evite(marques),
         evite_ensuite=ZONE_DEJA_TOUCHEE,
+        entree=ENTREE_DU_MODE_STRICT if course.englobante_en_strict else "",
         laisse=ordres_que_le_mode_strict_laisse(contextes, marques),
         libelles={**dict(MARQUES), "elan_30m": "Élan 30 min contre le trade",
                   "cassure_m1": "Cassure M1 (creux d'une minute cassé, "
@@ -5495,7 +5611,8 @@ def _assembler(courtier, lecteur, ecriture, journal, plan, paires, campagne,
         course.recalage = RecalageDemo(
             courtier, JournalExecution(ecriture, campagne=CAMPAGNE),
             course._prevenir, lecteur=lecteur,
-            suivre=course._suivre_au_mieux, bail=lambda: course.bail)
+            suivre=course._suivre_au_mieux, bail=lambda: course.bail,
+            permis=lambda: course.ordre_permis(False))
     # L'échelle de la session restaurée d'abord, sur le réglage de la
     # course : un pas rattrapé chez le broker doit tomber sur la bonne.
     if course.clore_une_session_trop_longue():
