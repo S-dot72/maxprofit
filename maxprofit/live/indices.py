@@ -1097,7 +1097,7 @@ def texte(r: Mapping[str, Any] | None, cas: Sequence[Cas],
         morceaux.append(f"⚠ Analyse impossible : {html.escape(meta['echec'])}. "
                         "Le fichier des entrées part quand même.")
     else:
-        morceaux += _resultats(r, cas, meta["mode"])
+        morceaux += _resultats(r, cas)
     tracees = lecture.bases.values()
     pied = ("Bases (jours de bougies lus, toutes paires) : " + ", ".join([
         *(f"{html.escape(n)} {en._entier(lecture.lus[n])} (lecture seule : "
@@ -1117,9 +1117,7 @@ def texte(r: Mapping[str, Any] | None, cas: Sequence[Cas],
     return "\n".join([*morceaux, "", pied])
 
 
-def _resultats(r: Mapping[str, Any], cas: Sequence[Cas], mode: str
-               ) -> list[str]:
-    from maxprofit.live.plan_demo import SANS_ATTENTE
+def _resultats(r: Mapping[str, Any], cas: Sequence[Cas]) -> list[str]:
     indices, strict, ech = r["indices"], r["strict"], r["echeances"]
     suivis = [c for c in cas if c.pour == c.pour]
     pertes = [c.oppose for c in suivis if c.nets[QUINZE] < 0]
@@ -1162,9 +1160,7 @@ def _resultats(r: Mapping[str, Any], cas: Sequence[Cas], mode: str
         f"{_epreuve(e['ressemblance', 'envers'])}",
         "",
         "<b>2. L'entrée du mode strict</b> (englobante dans les 3 bougies, "
-        "pas de cassure M1), à 15 min"
-        + (" ; votre réglage CONFIRMATION_M1 = "
-           f"{mode} la laisse de côté" if mode in SANS_ATTENTE else "") + " :",
+        "pas de cassure M1), à 15 min :",
         f"• signaux de la course : {_epreuve(strict['course'])}",
         f"• contacts qu'elle ne joue pas (contre la tendance H1) : "
         f"{_epreuve(strict['contre'])}",

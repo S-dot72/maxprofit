@@ -140,8 +140,10 @@ class SuperviseurFactice:
     def __init__(self, course=None):
         self._course = course
         self.relances = 0
-        self.suspensions = 0
+        self.suspensions = []
         self.vivant = False
+        #: Un arrêt demandé que la course n'a pas encore appliqué.
+        self.arret_en_attente = False
 
     def tourne(self):
         return self.vivant
@@ -151,10 +153,14 @@ class SuperviseurFactice:
         self.vivant = True
         return "La course démarre."
 
-    def suspendre(self):
-        self.suspensions += 1
-        self.vivant = False
+    def suspendre(self, tout_de_suite=False):
+        self.suspensions.append(tout_de_suite)
+        self.vivant = self.arret_en_attente
         return "La course s'arrête dans un instant."
+
+    def continuer(self):
+        annule, self.arret_en_attente = self.arret_en_attente, False
+        return annule
 
 
 @pytest.fixture
@@ -191,11 +197,14 @@ def test_demarrer_ouvre_une_campagne_et_garde_les_precedentes(pilote):
     assert pilote.sup.relances == 1
 
 
-def test_un_risque_eleve_demande_confirmation(pilote):
+@pytest.mark.parametrize("argument, confirmation", [
+    ("", "confirmer"), ("nouveau", "nouveau confirmer")])
+def test_un_risque_eleve_demande_confirmation(pilote, argument, confirmation):
     pilote("risque", "2/5")
-    assert "/demarrer confirmer" in pilote("demarrer")
+    assert (f"/demarrer_{confirmation.replace(' ', '_')}\n"
+            in pilote("demarrer", argument))
     assert pilote.sup.relances == 0
-    assert "Lancé" in pilote("demarrer", "confirmer")
+    assert "Lancé" in pilote("demarrer", confirmation)
 
 
 def test_un_reglage_impossible_n_est_pas_lance(pilote):
@@ -214,7 +223,7 @@ def test_arreter_est_retenu_meme_sans_configuration(pilote):
     assert "Arrêt demandé" in pilote("arreter")
     cfg = pilote.charger()
     assert not cfg.lancee and gouverne(cfg)
-    assert pilote.sup.suspensions == 1
+    assert pilote.sup.suspensions == [False]
 
 
 def test_une_relance_en_cours_de_plan_repart_du_solde_atteint(pilote):
@@ -586,7 +595,7 @@ def test_demarrer_reprendre_relance_la_meme_campagne(pilote):
     assert "Aucune campagne" in pilote("demarrer", "reprendre")
     pilote("demarrer")
     campagne = pilote.charger().campagne
-    assert "tourne déjà" in pilote("demarrer", "reprendre")
+    assert "Déjà lancé" in pilote("demarrer", "reprendre")
     pilote.sup.vivant = False                    # retenue par le garde-fou
     reponse = pilote("demarrer", "reprendre")
     assert "Reprise" in reponse and campagne in reponse

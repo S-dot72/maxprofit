@@ -775,7 +775,7 @@ async def _servir(args) -> int:
                     f"sans doute pas le plan qui tournait (base de secours, "
                     f"ou base active perdue). Rien ne part.\n"
                     f"• /plan pour voir ce que contient cette base ;\n"
-                    f"• /demarrer reprendre pour relancer CE plan ;\n"
+                    f"• /demarrer_reprendre pour relancer CE plan ;\n"
                     f"• ou rétablissez la bonne base sur Render.")
                 log.warning("%s", message)
                 if bot is not None:
@@ -787,7 +787,7 @@ async def _servir(args) -> int:
                     "⏸ <b>Course NON relancée</b> : aucune base de relève. "
                     "Si la base active tombe, l'état du plan sera perdu. "
                     "Ajoutez une base vide sur Render (DATABASE_URL_&lt;NOM&gt;), "
-                    "ou /demarrer reprendre pour jouer quand même.")
+                    "ou /demarrer_reprendre pour jouer quand même.")
                 log.warning("%s", message)
                 if bot is not None:
                     await bot.alerter(message)
@@ -796,7 +796,7 @@ async def _servir(args) -> int:
                 course.demarrer()
             else:
                 log.info("Course du plan : arrêtée depuis Telegram "
-                         "(/demarrer pour la relancer).")
+                         "(/demarrer pour la reprendre).")
         elif course_activee() and rotation is not None                 and rotation.basculee_depuis:
             # Bascule sur une base qui n'a pas reçu la configuration : partir
             # sur l'environnement ouvrirait `plan-demo-v2` à son capital par

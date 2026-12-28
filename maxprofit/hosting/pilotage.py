@@ -7,8 +7,12 @@ Régler et lancer la course depuis Telegram.
     /capital 250             le capital de départ
     /risque 1/7              N trades gagnants sur M trades
     /sessions 6              sessions par jour (plan)
-    /demarrer                lance — ou relance — la course sur ce réglage
-    /arreter                 arrête la course ; la collecte continue
+    /demarrer                lance la course sur ce réglage ; reprend le plan
+                             arrêté si le réglage n'a pas changé
+    /demarrer_nouveau        ouvre un nouveau plan, au jour 1
+    /arreter                 arrête la course quand la session en cours est
+                             finie ; la collecte continue
+    /arreter_confirmer       arrête tout de suite : plus aucun ordre ne part
     /recaler                 aligne le solde du plan sur celui du broker,
                              sans changer de campagne ni de jour du plan
 
@@ -106,7 +110,7 @@ class Pilote:
             if commande == "demarrer":
                 return self._demarrer(argument.strip().lower())
             if commande == "arreter":
-                return self._arreter()
+                return self._arreter(argument.strip().lower())
             if commande == "recaler":
                 return self._recaler()
         except BotError as erreur:
@@ -138,31 +142,90 @@ class Pilote:
 
     def _capital_de_relance(self, cfg: Configuration) -> float:
         """Le capital d'une relance : le solde atteint, sauf si l'utilisateur
-        a retouché le capital depuis le lancement."""
-        if not cfg.lancee or abs(cfg.capital - cfg.capital_lance) > 1e-9:
+        a retouché le capital depuis le lancement. Course arrêtée, il se lit
+        dans la base : jusqu'au 28/12, une relance après /arreter repartait
+        du capital de départ et oubliait les gains."""
+        if not cfg.lancee_ts or abs(cfg.capital - cfg.capital_lance) > 1e-9:
             return cfg.capital
-        course = getattr(self._superviseur(), "_course", None)
-        solde = getattr(getattr(course, "etat", None), "solde", None)
-        if not solde or getattr(course.journal, "campagne", None) \
-                != cfg.campagne:
-            return cfg.capital
-        return round(float(solde), 2)
+        sup = self._superviseur()
+        etat = getattr(getattr(sup, "_course", None), "etat", None)
+        solde = getattr(etat, "solde", None)
+        if not solde or self._campagne_jouee(sup) != cfg.campagne:
+            enregistre = self._etat_du_plan(cfg.campagne)
+            solde = None if enregistre is None else enregistre[1]
+        return round(float(solde), 2) if solde else cfg.capital
+
+    @staticmethod
+    def _campagne_jouee(sup) -> str | None:
+        """La campagne de la course en mémoire, ou `None` sans course."""
+        course = getattr(sup, "_course", None)
+        return getattr(getattr(course, "journal", None), "campagne", None)
+
+    def _etat_du_plan(self, campagne: str) -> tuple[int, float] | None:
+        """(jour, solde) du plan enregistré dans cette base, ou `None`."""
+        conn = self._ouvrir()
+        try:
+            ligne = conn.execute(
+                "SELECT jour, solde FROM plan_etat WHERE campagne = ?",
+                (campagne,)).fetchone()
+        finally:
+            _fermer(conn)
+        return None if ligne is None else (int(ligne[0]), float(ligne[1]))
+
+    @staticmethod
+    def _signature_lancee(cfg: Configuration) -> str:
+        """Comparé au réglage LANCÉ, pas à l'enregistré : /capital ou /risque
+        en cours de course modifient l'enregistré, et c'est précisément ce
+        changement que /demarrer doit appliquer. Un lancement antérieur à ce
+        repère ne connaît que son capital."""
+        return cfg.signature_lancee or signature(
+            replace(cfg, capital=cfg.capital_lance))
+
+    def _reprendre(self, cfg: Configuration, sup) -> str:
+        """Continue la campagne enregistrée : même jour, même solde, même
+        session. Après un arrêt, ou retenue par le garde-fou du plan périmé."""
+        if not cfg.lancee:
+            self._sauver(replace(cfg, lancee=True))
+        if sup.tourne() and self._campagne_jouee(sup) not in (
+                None, cfg.campagne):
+            # Le plan enregistré attend encore la fin d'une session de
+            # l'ancien : annuler l'arrêt continuerait l'ancien.
+            return f"▶️ {sup.relancer()}\n\n" + self._apercu(cfg)
+        if sup.continuer():
+            return ("▶️ <b>Arrêt annulé</b> : la course continue le même "
+                    "plan.")
+        if sup.tourne():
+            return "▶️ Déjà lancé avec ce réglage.\n\n" + self._apercu(cfg)
+        etat = self._etat_du_plan(cfg.campagne)
+        return (f"▶️ <b>Reprise</b> du plan {cfg.campagne}"
+                + ("" if etat is None else
+                   f" : jour {etat[0]}, solde {etat[1]:.2f} $")
+                + f". {sup.relancer()}\n"
+                  f"Pour un nouveau plan, au jour 1 : /demarrer_nouveau")
 
     def _demarrer(self, argument: str) -> str:
         enregistree = self.charger() or Configuration()
         sup = self._superviseur()
         if sup is None:
             return "⛔ La course n'est pas disponible sur ce service."
-        if argument == "reprendre":
-            # Relance VOLONTAIRE de la même campagne, après le garde-fou du
-            # plan périmé : rien ne change dans le réglage.
-            if not enregistree.lancee:
+        mots = argument.split()
+        inchange = bool(enregistree.lancee_ts and enregistree.campagne
+                        and signature(enregistree)
+                        == self._signature_lancee(enregistree))
+        if "reprendre" in mots:
+            if not enregistree.lancee_ts:
                 return ("⛔ Aucune campagne lancée à reprendre : "
                         "/demarrer pour en lancer une.")
-            if sup.tourne():
-                return "▶️ La course tourne déjà.\n\n" + self._apercu(enregistree)
-            return (f"▶️ <b>Reprise</b> de la campagne {enregistree.campagne} "
-                    f"sur cette base. {sup.relancer()}")
+            if not inchange and not enregistree.lancee:
+                return ("⛔ Le réglage a changé depuis le lancement de ce "
+                        "plan : /demarrer en ouvre un nouveau dessus, sur le "
+                        "solde atteint.")
+            return self._reprendre(enregistree, sup)
+        if inchange and "nouveau" not in mots:
+            # ⚠ Le même réglage CONTINUE le même plan. Après un arrêt ou un
+            # abandon, /demarrer en ouvrait un autre au capital de départ :
+            # le jour et les gains étaient perdus de vue.
+            return self._reprendre(enregistree, sup)
         cfg = replace(enregistree,
                       capital=self._capital_de_relance(enregistree))
         erreur = cfg.erreur()
@@ -172,21 +235,13 @@ class Pilote:
             return ("⛔ <b>Compte réel pas encore branché.</b> Le réglage est "
                     "enregistré, mais la course ne trade pour l'instant "
                     "qu'en démo : /compte demo pour lancer en démo.")
-        # Comparé au réglage LANCÉ, pas à l'enregistré : /capital ou /risque
-        # en cours de course modifient l'enregistré, et c'est précisément ce
-        # changement que /demarrer doit appliquer. Un lancement antérieur à ce
-        # repère ne connaît que son capital.
-        lancee = enregistree.signature_lancee or signature(
-            replace(enregistree, capital=enregistree.capital_lance))
-        if enregistree.lancee and sup.tourne() and \
-                signature(enregistree) == lancee:
-            return "▶️ Déjà lancé avec ce réglage.\n\n" + self._apercu(cfg)
         if cfg.mode == "plan" and cfg.niveau_de_risque() == "élevé" \
-                and argument != "confirmer":
+                and "confirmer" not in mots:
             return (f"⚠️ <b>Risque élevé</b> — une session ratée coûte "
                     f"{cfg.perte_session_pct():.1f} % du capital, deux "
                     f"d'affilée {2 * cfg.perte_session_pct():.1f} %.\n"
-                    f"Pour lancer quand même : /demarrer confirmer\n\n"
+                    f"Pour lancer quand même : /demarrer_"
+                    f"{'nouveau_' if 'nouveau' in mots else ''}confirmer\n\n"
                     + cfg.resume())
         precedente = enregistree.campagne or self.campagne_env
         precedentes = list(dict.fromkeys(
@@ -248,18 +303,30 @@ class Pilote:
                 f"({etat.solde_broker:.2f} $). Appliqué au prochain passage "
                 f"de la course ; la confirmation suivra ici.")
 
-    def _arreter(self) -> str:
-        cfg = self.charger()
-        if cfg is None:
-            # La course suivait l'environnement : on enregistre qu'elle est
-            # arrêtée, sinon le prochain redémarrage la relancerait.
-            cfg = Configuration(campagne=self.campagne_env)
-        cfg = replace(cfg, lancee=False,
-                      campagne=cfg.campagne or self.campagne_env)
-        self._sauver(cfg)
+    def _arreter(self, argument: str) -> str:
+        """« Si je demande d'arrêter je dois bien pouvoir le faire en
+        confirmant » (28/12) : /arreter laisse finir la session en cours,
+        /arreter_confirmer ne laisse plus partir aucun ordre.
+
+        ⚠ L'ARRÊT D'ABORD, L'ENREGISTREMENT ENSUITE. Dans l'ordre inverse, une
+        base injoignable empêchait d'arrêter la course."""
+        confirme = "confirmer" in argument.split()
         sup = self._superviseur()
-        message = sup.suspendre() if sup is not None else ""
-        return f"⏹ <b>Arrêt demandé.</b> {message}"
+        message = sup.suspendre(confirme) if sup is not None else ""
+        try:
+            # Sans configuration, la course suivait l'environnement : on
+            # enregistre qu'elle est arrêtée, sinon le prochain redémarrage
+            # la relancerait.
+            cfg = self.charger() or Configuration()
+            self._sauver(replace(cfg, lancee=False,
+                                 campagne=cfg.campagne or self.campagne_env))
+        except Exception:                        # noqa: BLE001
+            log.exception("Arrêt non enregistré")
+            message += ("\n⚠ L'arrêt n'a pas pu être enregistré en base : un "
+                        "redémarrage du service relancerait la course. "
+                        "Renvoyez /arreter dans quelques minutes.")
+        return (f"⏹ <b>Arrêt {'confirmé' if confirme else 'demandé'}.</b> "
+                f"{message}")
 
 
 _EXEMPLES = {

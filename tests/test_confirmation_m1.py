@@ -320,3 +320,105 @@ def test_la_bougie_du_signal_initial_est_gardee_a_la_confirmation(course):
     c._confirmer_en_m1("EURUSD_otc", None, [signal_, _b(1, 1.1001, 1.1007)],
                        _vue(1))
     assert c._bougie_du_signal is signal_
+
+
+# --- « Active l'entrée englobante en mode strict » (28/12) -------------------
+
+TOUS_LES_REGLAGES = ["0", "meme", "suivante", "2", "3"]
+#: Une descente régulière : la bougie du signal est rouge, corps de 5 points,
+#: et n'est pas une cassure M1.
+DESCENTE = [_b(i, 1.1060 - 0.0005 * i, 1.1055 - 0.0005 * i) for i in range(80)]
+
+
+def _suite(*corps):
+    """Les bougies qui suivent, chacune décrite par son corps en points, en
+    partant de la clôture de la précédente (un point sous elle si verte)."""
+    serie = list(DESCENTE)
+    for i, points in enumerate(corps, 80):
+        depart = serie[-1].close - (0.0001 if points > 0 else 0)
+        serie.append(_b(i, depart, depart + points / 10_000))
+    return serie
+
+
+@pytest.mark.parametrize("mode", TOUS_LES_REGLAGES)
+@pytest.mark.parametrize("corps, entree", [
+    ([7], 1), ([-2, 4], 2), ([-1, -3, 6], 3),
+    ([-1, -2, -3, 6], None), ([3, -1, -1], None)])
+def test_en_mode_strict_l_englobante_joue_a_tous_les_reglages(
+        course, mode, corps, entree):
+    """À « 0 », le réglage de Render, elle était annoncée et ne jouait
+    jamais : `_confirmer_en_m1` rendait le signal avant de la regarder."""
+    c = _strict(course(mode))
+    serie = _suite(*corps)
+    assert c._confirmer_en_m1("EURUSD_otc", _signal(79), serie[:80],
+                              _vue(79)) is None, "le signal brut ne part plus"
+    joues = {}
+    for i in range(80, len(serie)):
+        ordre = c._confirmer_en_m1("EURUSD_otc", None, serie[:i + 1], _vue(i))
+        if ordre is not None:
+            joues[i - 79] = ordre
+            assert c._entree_englobante and c._bougie_du_signal is serie[79]
+    assert list(joues) == ([entree] if entree else [])
+    if entree:
+        assert f"englobante M1 n°{entree}" in joues[entree].reason
+        assert joues[entree].decided_at_ms == _vue(79 + entree).now_ms
+    activite = c.etat.activite_depuis(48)
+    assert activite.get("strict_englobante", 0) == (1 if entree else 0)
+    assert activite.get("strict_sans_englobante", 0) == (0 if entree else 1)
+    assert not activite.get("confirmes") and not activite.get("non_confirmes")
+
+
+@pytest.mark.parametrize("mode", TOUS_LES_REGLAGES)
+def test_le_mode_strict_fini_le_reglage_reprend_ses_droits(course, mode):
+    """Après l'entrée stricte, l'ordre suivant ne doit pas porter sa marque ;
+    et le signal qui attendait son englobante suit le réglage : abandonné s'il
+    n'attend aucune bougie, ou la première seulement."""
+    c = _strict(course(mode))
+    serie = _suite(7, -2, -2)
+    c._confirmer_en_m1("EURUSD_otc", _signal(79), serie[:80], _vue(79))
+    assert c._confirmer_en_m1("EURUSD_otc", None, serie[:81], _vue(80))
+    assert c._entree_englobante
+    c._confirmer_en_m1("EURUSD_otc", _signal(81), serie[:82], _vue(81))
+    assert "EURUSD_otc" in c._en_attente
+    c._renfort_actif = False                       # un gain
+    ordre = c._confirmer_en_m1("EURUSD_otc", None, serie, _vue(82))
+    assert ordre is None
+    assert ("EURUSD_otc" in c._en_attente) is (mode in ("2", "3"))
+    assert not c._entree_englobante
+    if mode == "0":
+        signal = _signal(82)
+        assert c._confirmer_en_m1("EURUSD_otc", signal, serie,
+                                  _vue(82)) is signal
+        assert not c._entree_englobante
+
+
+@pytest.mark.parametrize("reglage", [("RENFORT_APRES_PERTES", 2), None])
+def test_l_englobante_est_celle_du_mode_strict_seul(course, monkeypatch,
+                                                    reglage):
+    """Ni le renfort (en étude), ni une stratégie qui porte déjà son
+    retournement ne l'attendent."""
+    c = _strict(course("0"))
+    if reglage:
+        monkeypatch.setattr("maxprofit.live.plan_demo." + reglage[0],
+                            reglage[1])
+    else:
+        c.englobante_en_strict = False
+    signal = _signal(79)
+    assert c._confirmer_en_m1("EURUSD_otc", signal, DESCENTE,
+                              _vue(79)) is signal
+
+
+def test_l_activite_dit_ce_que_l_englobante_retient():
+    """« 🔕 Aucun ordre depuis… » cite cette ligne : elle doit dire où sont
+    passés les signaux."""
+    from maxprofit.live.plan_demo import texte_activite
+    texte = lambda **a: texte_activite({"signaux": 9, **a}, 3)
+    assert ("mode strict : 5 signal(aux) ont attendu une englobante, 1 l'ont "
+            "eue, 2 écarté(s) en cassure M1, 3 signal(aux) non joué(s), dont "
+            "2 pour la seule zone déjà touchée") in texte(
+        strict_englobante=1, strict_sans_englobante=4, strict_cassure=2,
+        renfort=3, renfort_contact=2)
+    assert "mode strict : 4 signal(aux) ont attendu une englobante, 0 l'ont " \
+        "eue" in texte(strict_sans_englobante=4)
+    assert "mode strict : 2 écarté(s) en cassure M1" in texte(strict_cassure=2)
+    assert "mode strict" not in texte()

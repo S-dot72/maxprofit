@@ -103,7 +103,7 @@ class Declenchement:
     fin: int | None = None
     #: La série de pertes, celles d'avant lui comprises.
     pertes: int = 0
-    #: Une relance (/demarrer) l'a coupé : le compte des pertes repart à zéro.
+    #: Un nouveau plan l'a coupé : le compte des pertes repart à zéro.
     coupe: bool = False
 
     @property
@@ -134,7 +134,7 @@ def declenchements(ordres: Iterable, seuil: int, depuis: int,
     """Chaque passage en mode strict d'UNE campagne depuis `depuis`.
 
     `en_route` : la campagne tourne encore, un passage ouvert est en cours ;
-    sinon, une relance l'a coupé.
+    sinon, un nouveau plan l'a coupé.
     """
     sortie: list[Declenchement] = []
     liste = _denoues(ordres)
@@ -266,12 +266,13 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
                        depuis: int, seuil: int, palier_contacts: int,
                        etat: str, evite: str, evite_ensuite: str,
                        laisse: tuple[int, int, int] | None,
-                       libelles: Mapping[str, str]) -> str:
+                       libelles: Mapping[str, str], entree: str = "") -> str:
     """Le message de /strict.
 
     `campagnes` : les ordres de chaque campagne, la plus récente en dernier
-    (une relance remet le compte des pertes à zéro). `laisse` : (ordres pris
-    hors de lui, combien seraient partis au 1er palier, au 2e).
+    (un nouveau plan remet le compte des pertes à zéro). `laisse` : (ordres
+    pris hors de lui, combien seraient partis au 1er palier, au 2e).
+    `entree` : ce que l'ordre attend en plus du tri, en clair.
     """
     passages = [p for k, ordres in enumerate(campagnes)
                 for p in declenchements(ordres, seuil, depuis,
@@ -284,11 +285,15 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
     lignes = [f"🛡 <b>Mode strict</b> — {etat}",
               f"Après {seuil} pertes d'affilée, il évite : {evite}.",
               f"Après {palier_contacts} : aussi {evite_ensuite}."]
+    if entree:
+        lignes.append(entree)
     if laisse and laisse[0]:
         lignes.append(
             f"Sur vos {laisse[0]} ordres pris hors de lui, il en aurait "
             f"laissé partir {laisse[1]} après {seuil} pertes, {laisse[2]} "
-            f"après {palier_contacts}.")
+            f"après {palier_contacts}"
+            + (", sans compter l'attente de l'englobante." if entree
+               else "."))
 
     jour = time.strftime("%d/%m", time.gmtime(depuis))
     lignes.append(f"\n<b>Ses passages</b> depuis le {jour} : {len(passages)}")
@@ -302,7 +307,7 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
                    "après 2 pertes de plus ou davantage"),
                   (sum(p.fin is None and not p.coupe for p in passages),
                    "en cours"),
-                  (sum(p.coupe for p in passages), "coupé(s) par une relance")]
+                  (sum(p.coupe for p in passages), "coupé(s) par un nouveau plan")]
         lignes.append("• " + " · ".join(f"{n} {quoi}" for n, quoi in issues
                                         if n))
         attentes = [p.attente for p in passages if p.attente is not None]
@@ -317,15 +322,21 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
     if pris:
         lignes.append(f"• Gagnés : {_taux(_gagnes(pris), len(pris))}")
         paliers: dict[int, list] = {}
+        englobantes = []
         for o in pris:
-            palier = ((o.brut or {}).get("contexte") or {}).get(
-                "palier_strict")
+            contexte = (o.brut or {}).get("contexte") or {}
+            palier = contexte.get("palier_strict")
             if palier:
                 paliers.setdefault(int(palier), []).append(o)
+            if contexte.get("entree_englobante"):
+                englobantes.append(o)
         lignes += [f"• après {k} pertes"
                    + (" ou plus" if k >= palier_contacts else "")
                    + f" : {_gagnes(v)}/{len(v)} gagnés"
                    for k, v in sorted(paliers.items())]
+        if englobantes:
+            lignes.append(f"• entrés sur une englobante : "
+                          f"{_gagnes(englobantes)}/{len(englobantes)} gagnés")
     else:
         lignes.append("• aucun pour l'instant")
     if avant:

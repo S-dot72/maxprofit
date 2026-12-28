@@ -719,8 +719,7 @@ def test_passe_complete(bases, monkeypatch, mode, entree):
     monkeypatch.setattr(ind, "MOITIE_MIN", 40)
     rapport, fichiers = _passer(bases, mode)
     assert f"Entrée comme elle : {ind.ENTREES[mode]}." in rapport
-    assert ("votre réglage CONFIRMATION_M1 = 0 la laisse de côté"
-            in rapport) is ("la laisse de côté" in rapport) is (mode == "0")
+    assert "la laisse de côté" not in rapport, "elle joue depuis le 28/12"
     for morceau in ("Ce que le passé disait avant nos pertes",
                     f"{JOURS} jours de bougies, du 06/10 au 13/10, 3 paires",
                     "1. Les pertes parties à l'opposé", "En miroir",

@@ -43,8 +43,10 @@ jours jamais vus.
 2. **L'entrée du mode strict.** Décidée le 27/12 : attendre une englobante M1
    dans les trois bougies qui suivent le signal, s'il n'est pas une cassure M1.
    Annoncée à 58-59 % au rejeu. Bat-elle le hasard sur toutes les paires, et sur
-   les contacts que la course ne joue pas ? Elle reste sans effet tant que la
-   course entre dès le signal.
+   les contacts que la course ne joue pas ? Le protocole figé la dit sans effet
+   quand la course entre dès le signal : c'était vrai le 27/12. Depuis le 28/12
+   (« Active l'entrée englobante en mode strict »), la course la joue en mode
+   strict à tous ses réglages. La mesure, elle, n'a pas changé.
 3. **L'échéance.** Combien de temps faut-il pour atteindre la nouvelle
    résistance ? Gagne-t-on plus en l'attendant quand elle est loin, et en
    sortant plus tôt quand elle est proche ?
