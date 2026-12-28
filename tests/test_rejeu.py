@@ -124,8 +124,8 @@ def _figure_zone_h1():
     exacte de ZoneH1. Puis le prix monte : un CALL gagne."""
     def c(i, o, cl):
         return Candle(pair="EURUSD_otc", tf_sec=60, ts_sec=T0 + 60 * i,
-                      open=o, high=max(o, cl) + 0.00005,
-                      low=min(o, cl) - 0.00005, close=cl, tick_count=30,
+                      open=o, high=max(o, cl) + 0.00018,
+                      low=min(o, cl) - 0.00018, close=cl, tick_count=30,
                       complete=True)
     niveau = lambda i: 1.1010 + 0.000001 * i          # noqa: E731
     bougies = []

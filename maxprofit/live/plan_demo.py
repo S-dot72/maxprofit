@@ -486,9 +486,16 @@ QUARANTAINE_SEC = 3600
 #: cryptos » qui ne changerait que la durée.
 #:
 #: La borne haute est large (4,0) : on écarte un actif hors d'échelle, pas un
-#: actif un peu plus calme que les paires de calibration.
+#: actif un peu plus calme que les paires de calibration. Les études déclarées
+#: à l'avance gardent cette borne : la changer changerait ce qu'elles comptent.
 RAPPORT_TOLERANCE_MIN = 0.05
 RAPPORT_TOLERANCE_MAX = 4.0
+
+#: La borne haute de ce que la course JOUE, juste au-dessus de la calibration
+#: (0,64). Rejeu du 28/12, sept. à déc., lecture du marché passée : 55,3 % de
+#: gagnés sur 3 320 signaux en dessous, 45,8 % sur 526 au-dessus, perdants sur
+#: les quatre périodes. BHDCNY et USDINR y passent leur temps, USDJPY souvent.
+RAPPORT_TOLERANCE_JOUE_MAX = 0.7
 
 #: Bougies sur lesquelles l'amplitude typique est estimée.
 FENETRE_AMPLITUDE = 60
@@ -837,7 +844,9 @@ class Etat:
         self.caler_la_cible()
 
 
-def dans_la_plage_de_calibration(tolerance_pct: float, bougies) -> bool:
+def dans_la_plage_de_calibration(
+        tolerance_pct: float, bougies,
+        maximum: float = RAPPORT_TOLERANCE_MAX) -> bool:
     """La tolérance de la stratégie est-elle à l'échelle de cet actif ?
 
     Une condition de SÉCURITÉ, pas un filtre de stratégie : elle refuse de
@@ -860,8 +869,7 @@ def dans_la_plage_de_calibration(tolerance_pct: float, bougies) -> bool:
         # Un actif dont la bougie médiane n'a AUCUNE amplitude n'est pas un
         # actif calme, c'est un actif dont on ne reçoit pas le prix.
         return False
-    return RAPPORT_TOLERANCE_MIN <= tolerance_pct / mediane \
-        <= RAPPORT_TOLERANCE_MAX
+    return RAPPORT_TOLERANCE_MIN <= tolerance_pct / mediane <= maximum
 
 
 #: Au-delà de ce mouvement CONTRE le trade depuis le début de l'heure en
@@ -3676,12 +3684,12 @@ class CoursePlanDemo:
 
     def _dans_sa_plage_de_calibration(self, paire, bougies) -> bool:
         if dans_la_plage_de_calibration(self.strategie.p.tolerance_pct,
-                                        bougies):
+                                        bougies, RAPPORT_TOLERANCE_JOUE_MAX):
             return True
         log.info("%s écartée : tolérance hors de la plage [%.2f, %.2f] "
                  "d'amplitude où la stratégie a été calibrée. Elle y "
                  "produirait des signaux qui n'en sont pas.",
-                 paire, RAPPORT_TOLERANCE_MIN, RAPPORT_TOLERANCE_MAX)
+                 paire, RAPPORT_TOLERANCE_MIN, RAPPORT_TOLERANCE_JOUE_MAX)
         return False
 
     def _payouts_lisibles(self) -> str:
