@@ -525,6 +525,20 @@ def test_start_figure_dans_le_menu():
     assert noms[0] == "start", "la porte d'entree doit venir en premier"
 
 
+def test_le_menu_ne_propose_que_des_commandes_que_telegram_accepte():
+    """Un seul nom refusé, et le menu entier n'est pas déclaré."""
+    import re
+
+    from maxprofit.hosting.telegram import COMMANDES
+
+    noms = [nom for nom, _ in COMMANDES]
+    assert "demarrer_nouveau" in noms
+    assert len(set(noms)) == len(noms) <= 100
+    for nom, texte in COMMANDES:
+        assert re.fullmatch(r"[a-z0-9_]{1,32}", nom), nom
+        assert 1 <= len(texte) <= 256, nom
+
+
 # --------------------------------------------------------------------------- #
 # /rapatrier
 # --------------------------------------------------------------------------- #
@@ -828,3 +842,66 @@ def test_transfert_est_reserve_aux_administrateurs(tmp_path):
     _traiter(bot, _message("/transfert"))
     assert appels == [1] and documents == ["transfert.csv"]
     assert client.envoyes[-1] == (CHAT, "mesure")
+
+
+# --------------------------------------------------------------------------- #
+# /capital touché dans le menu part sans montant
+# --------------------------------------------------------------------------- #
+
+def _bot_de_pilotage(client, annuaire=None):
+    recus = []
+    bot = _bot(client, annuaire=annuaire)
+
+    async def piloter(commande, argument):
+        recus.append((commande, argument))
+        return "fait"
+    bot._piloter = piloter
+    return bot, recus
+
+
+@pytest.mark.parametrize("reglage, valeur", [
+    ("capital", "250"), ("capital", "$ 250"), ("risque", "1/7"),
+    ("mode", "plan")])
+def test_la_valeur_peut_suivre_dans_un_autre_message(reglage, valeur):
+    """« 250 » envoyé seul après « /capital » ne donnait que l'aide."""
+    client = FauxClient()
+    bot, recus = _bot_de_pilotage(client)
+    _traiter(bot, _message(f"/{reglage}"))
+    _traiter(bot, _message(valeur))
+    assert recus == [(reglage, ""), (reglage, valeur)]
+    _traiter(bot, _message(valeur))
+    assert len(recus) == 2, "une seule fois"
+
+
+@pytest.mark.parametrize("avant, valeur", [
+    (["/capital", "📊 État"], "250"), (["/capital", "/etat"], "250"),
+    (["/capital 300"], "250"), (["/demarrer"], "250"), (["/capital"], "📊 État"),
+    ([], "250")])
+def test_un_autre_message_n_est_pas_pris_pour_une_valeur(avant, valeur):
+    client = FauxClient()
+    bot, recus = _bot_de_pilotage(client)
+    for texte in avant:
+        _traiter(bot, _message(texte))
+    n = len(recus)
+    _traiter(bot, _message(valeur))
+    assert len(recus) == n
+
+
+def test_la_valeur_n_est_plus_attendue_apres_dix_minutes(monkeypatch):
+    import maxprofit.hosting.telegram as T
+    client = FauxClient()
+    bot, recus = _bot_de_pilotage(client)
+    _traiter(bot, _message("/capital"))
+    depart = T.time.monotonic()
+    monkeypatch.setattr(T.time, "monotonic", lambda: depart + 601)
+    _traiter(bot, _message("250"))
+    assert recus == [("capital", "")]
+
+
+def test_un_observateur_ne_regle_rien_en_deux_messages(tmp_path):
+    client = FauxClient()
+    bot, recus = _bot_de_pilotage(
+        client, _annuaire(tmp_path, ((CHAT, "observateur"),)))
+    _traiter(bot, _message("/capital"))
+    _traiter(bot, _message("250"))
+    assert recus == []

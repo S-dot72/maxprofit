@@ -8,8 +8,12 @@ Régler et lancer la course depuis Telegram.
     /risque 1/7              N trades gagnants sur M trades
     /sessions 6              sessions par jour (plan)
     /demarrer                lance la course sur ce réglage ; reprend le plan
-                             arrêté si le réglage n'a pas changé
-    /demarrer_nouveau        ouvre un nouveau plan, au jour 1
+                             arrêté si rien n'a été changé depuis
+    /demarrer_nouveau        ouvre un nouveau plan, au jour 1, sur le même
+                             capital que l'ancien
+    /demarrer_maintenant     l'ouvre sans attendre la fin de la session en
+                             cours, qui est abandonnée
+    /demarrer_reprendre      garde l'ancien plan et oublie les changements
     /arreter                 arrête la course quand la session en cours est
                              finie ; la collecte continue
     /arreter_confirmer       arrête tout de suite : plus aucun ordre ne part
@@ -68,6 +72,28 @@ def signature(cfg: Configuration) -> str:
             f"{cfg.filtres}")
 
 
+def reglage_lance(cfg: Configuration) -> Configuration:
+    """Le réglage que joue le plan LANCÉ, sans les changements enregistrés
+    depuis : ils attendent /demarrer.
+
+    ⚠ C'est lui qui construit la course. Construite sur le réglage enregistré,
+    un simple redémarrage du service appliquait un /capital en attente à
+    l'ancien plan : son solde vaut capital + profits, il sautait d'autant.
+    """
+    if not cfg.lancee_ts:
+        return cfg
+    lance = replace(cfg, capital=cfg.capital_lance or cfg.capital,
+                    capital_demande=False)
+    if not cfg.signature_lancee:            # lancé avant le 14/12
+        return lance
+    mode, compte, _, risque, sessions, pas, filtres = \
+        cfg.signature_lancee.split("|")
+    gagnants, trades = risque.split("/")
+    return replace(lance, mode=mode, compte=compte, gagnants=int(gagnants),
+                   trades=int(trades), sessions_par_jour=int(sessions),
+                   pas_max=int(pas), filtres=filtres)
+
+
 class Pilote:
     """Le métier des commandes de configuration, hors de Telegram.
 
@@ -120,32 +146,64 @@ class Pilote:
     def _modifier(self, reglage: str, argument: str) -> str:
         cfg = self.charger() or Configuration()
         if not argument.strip():
-            return (f"Indiquez la valeur : {_EXEMPLES[reglage]}\n\n"
+            return (f"✏️ Envoyez maintenant {_VALEURS[reglage]}.\n\n"
                     + self._apercu(cfg))
         nouvelle = cfg.modifiee(reglage, argument)
         self._sauver(nouvelle)
-        suite = ""
-        if nouvelle.lancee and signature(nouvelle) != signature(cfg):
-            suite = ("\n\nℹ️ La course en cours garde l'ancien réglage : "
-                     "/demarrer pour appliquer celui-ci.")
-        return "✅ Enregistré.\n\n" + self._apercu(nouvelle) + suite
+        return "✅ Enregistré.\n\n" + self._apercu(nouvelle)
 
     def _apercu(self, cfg: Configuration) -> str:
-        """Le résumé, recalculé sur le solde atteint si une relance en
-        partirait."""
+        """Le résumé, recalculé sur le solde atteint si un nouveau plan en
+        partirait, et ce que fera /demarrer."""
         capital = self._capital_de_relance(cfg)
-        if capital == cfg.capital:
-            return cfg.resume()
-        return (replace(cfg, capital=capital).resume()
-                + f"\n\n(calculé sur le solde atteint, {capital:.2f} $ : "
-                  f"c'est de là qu'une relance repartirait)")
+        texte = replace(cfg, capital=capital).resume()
+        if capital != cfg.capital:
+            texte += f"\n\n(calculé sur le solde atteint, {capital:.2f} $)"
+        return texte + self._ce_que_fera_demarrer(cfg, capital)
+
+    def _ce_que_fera_demarrer(self, cfg: Configuration,
+                              capital: float) -> str:
+        """Reprendre l'ancien plan, ou en ouvrir un autre ? Rien ne le disait :
+        « j'ai fait arrêter mais je ne peux pas configurer un nouveau plan »
+        (28/12)."""
+        inchange = self._inchange(cfg)
+        if not cfg.lancee_ts:
+            return ""
+        meme = ("" if capital == cfg.capital else
+                f"\n🆕 Sur le même capital que l'ancien, {cfg.capital:.2f} $ : "
+                f"/demarrer_nouveau")
+        if inchange and cfg.lancee:
+            return ("" if not self._attend_l_ancien(cfg) else
+                    "\n\n⏳ L'ancien plan finit sa session avant de laisser la "
+                    "place à celui-ci. Pour ne pas l'attendre : "
+                    "/demarrer_maintenant")
+        if cfg.lancee:
+            return (f"\n\nℹ️ La course en cours garde l'ancien réglage : "
+                    f"/demarrer pour appliquer celui-ci, dans un nouveau plan "
+                    f"au jour 1, sur {capital:.2f} $.{meme}")
+        etat = self._etat_du_plan(cfg.campagne)
+        ancien = "" if etat is None else f" (jour {etat[0]}, {etat[1]:.2f} $)"
+        if inchange:
+            return (f"\n\n▶️ /demarrer reprend le plan arrêté{ancien}.\n"
+                    + _nouveau_plan(cfg))
+        return (f"\n\n🆕 /demarrer ouvre un <b>nouveau plan</b>, au jour 1, sur "
+                f"{capital:.2f} $.{meme}\n▶️ Pour garder l'ancien{ancien} : "
+                f"/demarrer_reprendre")
+
+    @staticmethod
+    def _inchange(cfg: Configuration) -> bool:
+        """Rien n'a été changé depuis le lancement. Comparé au réglage LANCÉ,
+        pas à l'enregistré, que /capital ou /risque modifient aussitôt."""
+        return bool(cfg.lancee_ts and cfg.campagne and not cfg.capital_demande
+                    and signature(cfg) == signature(reglage_lance(cfg)))
 
     def _capital_de_relance(self, cfg: Configuration) -> float:
-        """Le capital d'une relance : le solde atteint, sauf si l'utilisateur
-        a retouché le capital depuis le lancement. Course arrêtée, il se lit
+        """Le capital d'un nouveau plan : celui que l'utilisateur a demandé
+        depuis le lancement, sinon le solde atteint. Course arrêtée, il se lit
         dans la base : jusqu'au 28/12, une relance après /arreter repartait
         du capital de départ et oubliait les gains."""
-        if not cfg.lancee_ts or abs(cfg.capital - cfg.capital_lance) > 1e-9:
+        if not cfg.lancee_ts or cfg.capital_demande \
+                or abs(cfg.capital - cfg.capital_lance) > 1e-9:
             return cfg.capital
         sup = self._superviseur()
         etat = getattr(getattr(sup, "_course", None), "etat", None)
@@ -154,6 +212,13 @@ class Pilote:
             enregistre = self._etat_du_plan(cfg.campagne)
             solde = None if enregistre is None else enregistre[1]
         return round(float(solde), 2) if solde else cfg.capital
+
+    def _attend_l_ancien(self, cfg: Configuration) -> bool:
+        """Le plan enregistré attend la fin d'une session de l'ancien, que la
+        course joue encore."""
+        sup = self._superviseur()
+        return (sup is not None and sup.tourne()
+                and self._campagne_jouee(sup) not in (None, cfg.campagne))
 
     @staticmethod
     def _campagne_jouee(sup) -> str | None:
@@ -172,36 +237,27 @@ class Pilote:
             _fermer(conn)
         return None if ligne is None else (int(ligne[0]), float(ligne[1]))
 
-    @staticmethod
-    def _signature_lancee(cfg: Configuration) -> str:
-        """Comparé au réglage LANCÉ, pas à l'enregistré : /capital ou /risque
-        en cours de course modifient l'enregistré, et c'est précisément ce
-        changement que /demarrer doit appliquer. Un lancement antérieur à ce
-        repère ne connaît que son capital."""
-        return cfg.signature_lancee or signature(
-            replace(cfg, capital=cfg.capital_lance))
-
-    def _reprendre(self, cfg: Configuration, sup) -> str:
+    def _reprendre(self, cfg: Configuration, sup, maintenant: bool) -> str:
         """Continue la campagne enregistrée : même jour, même solde, même
         session. Après un arrêt, ou retenue par le garde-fou du plan périmé."""
-        if not cfg.lancee:
-            self._sauver(replace(cfg, lancee=True))
-        if sup.tourne() and self._campagne_jouee(sup) not in (
-                None, cfg.campagne):
-            # Le plan enregistré attend encore la fin d'une session de
-            # l'ancien : annuler l'arrêt continuerait l'ancien.
-            return f"▶️ {sup.relancer()}\n\n" + self._apercu(cfg)
+        cfg = replace(cfg, lancee=True)
+        self._sauver(cfg)
+        if self._attend_l_ancien(cfg):
+            # Annuler l'arrêt continuerait l'ancien.
+            return f"▶️ {sup.relancer(maintenant)}\n\n" + cfg.resume()
         if sup.continuer():
             return ("▶️ <b>Arrêt annulé</b> : la course continue le même "
                     "plan.")
         if sup.tourne():
             return "▶️ Déjà lancé avec ce réglage.\n\n" + self._apercu(cfg)
         etat = self._etat_du_plan(cfg.campagne)
-        return (f"▶️ <b>Reprise</b> du plan {cfg.campagne}"
-                + ("" if etat is None else
-                   f" : jour {etat[0]}, solde {etat[1]:.2f} $")
-                + f". {sup.relancer()}\n"
-                  f"Pour un nouveau plan, au jour 1 : /demarrer_nouveau")
+        if etat is None:
+            # Lancé, mais arrêté avant d'avoir joué.
+            return (f"▶️ <b>Départ</b> du plan {cfg.campagne} : jour 1, "
+                    f"{cfg.capital:.2f} $. {sup.relancer()}")
+        return (f"▶️ <b>Reprise</b> du plan {cfg.campagne} : jour {etat[0]}, "
+                f"solde {etat[1]:.2f} $. {sup.relancer()}\n"
+                + _nouveau_plan(cfg))
 
     def _demarrer(self, argument: str) -> str:
         enregistree = self.charger() or Configuration()
@@ -209,25 +265,26 @@ class Pilote:
         if sup is None:
             return "⛔ La course n'est pas disponible sur ce service."
         mots = argument.split()
-        inchange = bool(enregistree.lancee_ts and enregistree.campagne
-                        and signature(enregistree)
-                        == self._signature_lancee(enregistree))
+        maintenant = "maintenant" in mots
+        inchange = self._inchange(enregistree)
         if "reprendre" in mots:
             if not enregistree.lancee_ts:
                 return ("⛔ Aucune campagne lancée à reprendre : "
                         "/demarrer pour en lancer une.")
-            if not inchange and not enregistree.lancee:
-                return ("⛔ Le réglage a changé depuis le lancement de ce "
-                        "plan : /demarrer en ouvre un nouveau dessus, sur le "
-                        "solde atteint.")
-            return self._reprendre(enregistree, sup)
+            return (self._reprendre(reglage_lance(enregistree), sup,
+                                    maintenant)
+                    + ("" if inchange else
+                       "\nVos changements de réglage sont annulés."))
         if inchange and "nouveau" not in mots:
             # ⚠ Le même réglage CONTINUE le même plan. Après un arrêt ou un
             # abandon, /demarrer en ouvrait un autre au capital de départ :
             # le jour et les gains étaient perdus de vue.
-            return self._reprendre(enregistree, sup)
-        cfg = replace(enregistree,
-                      capital=self._capital_de_relance(enregistree))
+            return self._reprendre(enregistree, sup, maintenant)
+        # « Nouveau » repart du capital de l'ancien plan (« remets la
+        # possibilité de créer un nouveau plan avec le même capital que
+        # l'ancien », 28/12) ; un réglage changé, du solde atteint.
+        cfg = enregistree if "nouveau" in mots else replace(
+            enregistree, capital=self._capital_de_relance(enregistree))
         erreur = cfg.erreur()
         if erreur is not None:
             return f"⛔ <b>Lancement refusé</b> : {erreur}"
@@ -246,17 +303,19 @@ class Pilote:
         precedente = enregistree.campagne or self.campagne_env
         precedentes = list(dict.fromkeys(
             [*enregistree.campagnes_precedentes, precedente]))
-        maintenant = int(time.time())
+        ts = int(time.time())
         cfg = replace(
-            cfg, lancee=True, lancee_ts=maintenant, capital_lance=cfg.capital,
-            signature_lancee=signature(cfg),
+            cfg, lancee=True, lancee_ts=ts, capital_lance=cfg.capital,
+            capital_demande=False, signature_lancee=signature(cfg),
             campagne=(f"{cfg.mode}-"
-                      f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime(maintenant))}"),
+                      f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime(ts))}"),
             campagnes_precedentes=precedentes)
         self._sauver(cfg)
         log.info("Configuration lancée : %s (campagne %s)", signature(cfg),
                  cfg.campagne)
-        return f"✅ <b>Lancé.</b> {sup.relancer()}\n\n" + cfg.resume()
+        return (f"✅ <b>Lancé.</b> Nouveau plan, au jour 1, sur "
+                f"{cfg.capital:.2f} $. {sup.relancer(maintenant)}\n\n"
+                + cfg.resume())
 
     def _recaler(self) -> str:
         """Le solde du plan rejoint celui du broker : l'écart (des ordres
@@ -291,10 +350,14 @@ class Pilote:
             return (f"✅ Aucun écart : plan {etat.solde:.2f} $, broker "
                     f"{etat.solde_broker:.2f} $.")
         nouveau = round(etat.plan.capital_initial + ecart, 2)
-        recalee = replace(cfg, capital=nouveau, capital_lance=nouveau)
         # Le capital recalé est celui de la course qui tourne : le réglage
         # lancé le suit, sinon le /demarrer suivant croirait à un changement.
-        self._sauver(replace(recalee, signature_lancee=signature(recalee)))
+        # Un /capital en attente est celui du prochain plan : il reste.
+        en_attente = cfg.capital_demande or cfg.capital != cfg.capital_lance
+        self._sauver(replace(
+            cfg, capital=cfg.capital if en_attente else nouveau,
+            capital_lance=nouveau, signature_lancee=signature(
+                replace(reglage_lance(cfg), capital=nouveau))))
         with course._verrou_demandes:
             course.demande_recalage = ecart
         return (f"🔁 <b>Recalage demandé</b> : {ecart:+.2f} $ sur le capital de "
@@ -329,14 +392,22 @@ class Pilote:
                 f"{message}")
 
 
-_EXEMPLES = {
-    "mode": "/mode plan ou /mode trading",
-    "compte": "/compte demo ou /compte reel",
-    "capital": "/capital 250",
-    "risque": "/risque 1/7 (N trades gagnants sur M trades)",
-    "sessions": "/sessions 6",
-    "pas": "/pas 3 (pas de martingale par session ; 1 = sans martingale)",
-    "filtres": "/filtres qualite ou /filtres aucun",
+def _nouveau_plan(cfg: Configuration) -> str:
+    return (f"🆕 Nouveau plan, au jour 1 : /demarrer_nouveau sur le même "
+            f"capital ({cfg.capital:.2f} $), /capital sur un autre montant")
+
+
+#: Ce que le bot attend après « /capital » seul, tel que l'envoie le menu de
+#: Telegram : le message suivant est la valeur (`telegram.BotExploitation`).
+_VALEURS = {
+    "mode": "<b>plan</b> ou <b>trading</b>",
+    "compte": "<b>demo</b> ou <b>reel</b>",
+    "capital": "le montant en dollars, par exemple <b>250</b>",
+    "risque": "N trades gagnants sur M trades, par exemple <b>1/7</b>",
+    "sessions": "le nombre de sessions par jour, par exemple <b>6</b>",
+    "pas": ("le nombre de pas de martingale par session, par exemple <b>3</b> "
+            "(1 = sans martingale)"),
+    "filtres": "<b>qualite</b> ou <b>aucun</b>",
 }
 
 

@@ -53,9 +53,12 @@ VERIFICATION_CONSIGNE_SEC = 300.0
 #: session en cours ; « arreter_maintenant » n'attend que l'issue d'un ordre
 #: déjà parti (« Si je demande d'arrêter je dois bien pouvoir le faire en
 #: confirmant », 28/12).
-RELANCER, ARRETER, ARRETER_MAINTENANT = (
-    "relancer", "arreter", "arreter_maintenant")
+RELANCER, RELANCER_MAINTENANT, ARRETER, ARRETER_MAINTENANT = (
+    "relancer", "relancer_maintenant", "arreter", "arreter_maintenant")
+RELANCES = (RELANCER, RELANCER_MAINTENANT)
 ARRETS = (ARRETER, ARRETER_MAINTENANT)
+#: Celles qui abandonnent la session en cours : plus aucun ordre ne part.
+IMMEDIATES = (RELANCER_MAINTENANT, ARRETER_MAINTENANT)
 
 #: Ce que l'opérateur lit quand la base demande ce que /demarrer ou /arreter
 #: n'a pas demandé.
@@ -186,11 +189,15 @@ class SuperviseurCourse:
         #: où quelque chose se passait — des ordres partaient chez le broker et
         #: Telegram montrait encore « connexion en cours ».
         self._course = None
-        #: `RELANCER`, `ARRETER` ou `ARRETER_MAINTENANT`, demandé depuis
-        #: Telegram et appliqué par le thread de la course. Les deux premières
-        #: attendent qu'elle soit AU REPOS : jamais au milieu d'une martingale
-        #: ni pendant qu'un ordre vit. La troisième n'attend que l'ordre.
+        #: Une des `RELANCES` ou un des `ARRETS`, demandé depuis Telegram et
+        #: appliqué par le thread de la course AU REPOS : jamais au milieu
+        #: d'une martingale ni pendant qu'un ordre vit. Les `IMMEDIATES`
+        #: n'attendent que l'ordre.
         self._consigne: str | None = None
+        #: Un nouveau plan attendait quand l'arrêt a été demandé : /demarrer
+        #: le lancera, au lieu de reprendre celui qui s'arrête. Vrai jusqu'à
+        #: ce qu'une course soit construite dessus.
+        self._nouveau_plan_attend = False
         #: Tenu quand la consigne décide de la vie du thread : sans lui, un
         #: /demarrer reçu pendant que la course se ferme n'était lu par
         #: personne.
@@ -213,15 +220,16 @@ class SuperviseurCourse:
     def tourne(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def relancer(self) -> str:
+    def relancer(self, tout_de_suite: bool = False) -> str:
         """Reconstruit la course sur la configuration enregistrée.
 
         Démarre le thread s'il ne tourne pas ; sinon la relance attend que la
-        course soit au repos. Rend ce qui va se passer, pour l'utilisateur.
+        course soit au repos, ou seulement l'ordre en vol si `tout_de_suite`.
+        Rend ce qui va se passer, pour l'utilisateur.
         """
         with self._verrou:
             vivante = self.tourne()
-            self._consigne = RELANCER
+            self._consigne = RELANCER_MAINTENANT if tout_de_suite else RELANCER
             # Un départ programmé ne vaut plus : c'est maintenant.
             self.debut_ts_sec = None
         if not vivante:
@@ -232,10 +240,16 @@ class SuperviseurCourse:
             self.demarrer()
             return "La course démarre."
         self._reveiller()
-        if self._course is None or _au_repos(self._course):
+        course = self._course
+        if course is None or _au_repos(course) \
+                or (tout_de_suite and not _ordre_en_vol(course)):
             return "La course repart avec ce réglage dans un instant."
+        if tout_de_suite:
+            return ("Un ordre est déjà parti : la course repartira avec ce "
+                    "réglage dès que son résultat sera noté.")
         return ("Une session est en cours : la course repartira avec ce "
-                "réglage dès qu'elle sera terminée.")
+                "réglage dès qu'elle sera terminée. Pour ne pas l'attendre : "
+                "/demarrer_maintenant")
 
     def suspendre(self, tout_de_suite: bool = False) -> str:
         """Arrête la course ; la collecte continue. Une session entamée se
@@ -247,10 +261,12 @@ class SuperviseurCourse:
                 self.active = False
                 return "La course est déjà arrêtée."
             # Sans course vivante (démarrage, reprise après un échec), aucune
-            # session n'avance : rien à laisser finir. Et un arrêt confirmé
-            # ne redevient pas un arrêt en douceur.
+            # session n'avance : rien à laisser finir. Et une session déjà
+            # abandonnée ne se rejoue pas.
+            if course is not None and self._consigne in RELANCES:
+                self._nouveau_plan_attend = True
             if tout_de_suite or course is None \
-                    or self._consigne == ARRETER_MAINTENANT:
+                    or self._consigne in IMMEDIATES:
                 self._consigne = ARRETER_MAINTENANT
             else:
                 self._consigne = ARRETER
@@ -272,14 +288,14 @@ class SuperviseurCourse:
 
     def ordre_permis(self, session_entamee: bool) -> bool:
         """Un ordre peut-il partir ? Sous une consigne, seulement celui qui
-        finit une session entamée ; après un arrêt confirmé, aucun.
+        finit une session entamée ; si elle est immédiate, aucun.
 
         Lue par la course juste avant d'envoyer. Jusqu'au 28/12, elle ne
         l'était qu'entre deux passages : un ordre pouvait ouvrir une session
         après « la course s'arrête dans un instant »."""
         consigne = self._consigne
         return consigne is None or (session_entamee
-                                    and consigne != ARRETER_MAINTENANT)
+                                    and consigne not in IMMEDIATES)
 
     def _reveiller(self) -> None:
         self._appel.set()
@@ -340,8 +356,9 @@ class SuperviseurCourse:
                 # La fabrique lit la configuration du moment : une relance
                 # demandée avant ce point est donc déjà servie.
                 with self._verrou:
-                    if self._consigne == RELANCER:
+                    if self._consigne in RELANCES:
                         self._consigne = None
+                    self._nouveau_plan_attend = False
                 course = self._fabriquer(self._alerter)
                 course.ordre_permis = self.ordre_permis
                 self._course = course
@@ -374,7 +391,7 @@ class SuperviseurCourse:
                          "enregistrée.")
                 self._prevenir(f"🔄 <b>Course relancée</b> {_heure()} sur le "
                                + ("nouveau réglage."
-                                  if self._consigne == RELANCER
+                                  if self._consigne in RELANCES
                                   else "même plan."))
                 continue
             except BaseException as erreur:      # noqa: BLE001
@@ -410,12 +427,12 @@ class SuperviseurCourse:
                 attente = min(attente * 2, BACKOFF_MAX_SEC)
 
     def _consigne_applicable(self, course) -> bool:
-        """La consigne peut-elle s'appliquer maintenant ? Un arrêt confirmé
+        """La consigne peut-elle s'appliquer maintenant ? Une immédiate
         n'attend que l'ordre en vol ; les autres, la fin de la session."""
         consigne = self._consigne
         if consigne is None:
             return False
-        if consigne == ARRETER_MAINTENANT:
+        if consigne in IMMEDIATES:
             return not _ordre_en_vol(course)
         return _au_repos(course)
 
@@ -431,8 +448,13 @@ class SuperviseurCourse:
             self._thread = None
             self._dernier_resume = "course arrêtée depuis Telegram"
         log.info("Course du plan : arrêtée à la demande.")
-        self._prevenir(f"⏹ <b>Course arrêtée</b> {_heure()}. La collecte "
-                       f"continue. /demarrer reprend le même plan{en_pause}.")
+        self._prevenir(
+            f"⏹ <b>Course arrêtée</b> {_heure()}. La collecte continue. "
+            + ("/demarrer lance le nouveau plan."
+               if self._nouveau_plan_attend else
+               f"/demarrer reprend le même plan{en_pause}.\n🆕 Nouveau plan, "
+               f"au jour 1 : /demarrer_nouveau sur le même capital, /capital "
+               f"sur un autre montant"))
         return True
 
     def _lire_la_consigne_externe(self, course) -> None:
@@ -528,8 +550,10 @@ class SuperviseurCourse:
         # moyen de voir ce qui se passe pendant qu'un ordre est en cours.
         if self._course is not None:
             try:
-                return (("⏹ <b>arrêt demandé</b> — "
-                         if self._consigne in ARRETS else "🟢 ")
+                consigne = self._consigne
+                return (("⏹ <b>arrêt demandé</b> — " if consigne in ARRETS
+                         else "🔄 <b>nouveau réglage en attente</b> — "
+                         if consigne in RELANCES else "🟢 ")
                         + self._course.resume())
             except Exception:                    # noqa: BLE001
                 log.debug("Résumé de course illisible", exc_info=True)
