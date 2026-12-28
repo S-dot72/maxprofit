@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from maxprofit.core.config import charger_env_local                # noqa: E402
 from maxprofit.core.payout import FLUX_POUR_LE_PLAFOND             # noqa: E402
 from maxprofit.live.plan_demo import (                             # noqa: E402
-    RAPPORT_TOLERANCE_MAX, RAPPORT_TOLERANCE_MIN)
+    RAPPORT_TOLERANCE_JOUE_MAX, RAPPORT_TOLERANCE_MIN)
 from maxprofit.store.db import chemin_donnees, open_read_only      # noqa: E402
 from maxprofit.strategies.zone_h1 import PARAMETRES_PRE_INSCRITS   # noqa: E402
 
@@ -59,7 +59,7 @@ def main() -> int:
         amp = amplitudes.get(pair)
         if amp:
             rapport = tol / amp
-            dans = RAPPORT_TOLERANCE_MIN <= rapport <= RAPPORT_TOLERANCE_MAX
+            dans = RAPPORT_TOLERANCE_MIN <= rapport <= RAPPORT_TOLERANCE_JOUE_MAX
             info = f"{rapport:6.2f} {'ok' if dans else 'HORS PLAGE'}"
         else:
             info = "non collectée"

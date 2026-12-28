@@ -1652,7 +1652,7 @@ def test_trop_peu_de_bougies_ne_fait_pas_ecarter_un_actif(tmp_path):
 def test_les_quatre_paires_de_calibration_sont_DANS_la_plage(tmp_path):
     """Les bornes doivent accueillir ce sur quoi la strategie a ete calibree —
     sinon la garde ecarterait les paires memes qui l'ont validee."""
-    from maxprofit.live.plan_demo import (RAPPORT_TOLERANCE_MAX,
+    from maxprofit.live.plan_demo import (RAPPORT_TOLERANCE_JOUE_MAX,
                                           RAPPORT_TOLERANCE_MIN)
     journal = JournalExecution(tmp_path / "e.db", campagne="t")
     c = CoursePlanDemo(LecteurFactice(), CourtierFactice(["win"]), journal,
@@ -1663,7 +1663,11 @@ def test_les_quatre_paires_de_calibration_sont_DANS_la_plage(tmp_path):
         assert c._dans_sa_plage_de_calibration(
             "X_otc", _bougies_amplitude("X_otc", 60, amp)), nom
     assert RAPPORT_TOLERANCE_MIN < 0.02 / 0.0929
-    assert 0.02 / 0.0312 < RAPPORT_TOLERANCE_MAX
+    assert 0.02 / 0.0312 < RAPPORT_TOLERANCE_JOUE_MAX
+    # Au-dessus de 0,7 le rejeu perd : USDINR (0,0205 %), BHDCNY (0,0087 %).
+    for amp in (0.0205, 0.0087):
+        assert not c._dans_sa_plage_de_calibration(
+            "X_otc", _bougies_amplitude("X_otc", 60, amp)), amp
     journal.close()
 
 

@@ -44,7 +44,8 @@ from statistics import median
 from typing import Any, Iterable, Mapping, Sequence
 
 from maxprofit.live.plan_demo import (
-    FENETRE_AMPLITUDE, dans_la_plage_de_calibration)
+    FENETRE_AMPLITUDE, RAPPORT_TOLERANCE_JOUE_MAX,
+    dans_la_plage_de_calibration)
 from maxprofit.strategies.zone_h1 import PARAMETRES_PRE_INSCRITS
 
 MUETTE = "MUETTE"
@@ -75,7 +76,8 @@ def hors_echelle(bougies: Sequence[Any],
     heure, avec sa propre garde ; sans une heure de bougies, on ne sait pas :
     non."""
     gardees = [dans_la_plage_de_calibration(
-        tolerance_pct, bougies[k:k + FENETRE_AMPLITUDE])
+        tolerance_pct, bougies[k:k + FENETRE_AMPLITUDE],
+        RAPPORT_TOLERANCE_JOUE_MAX)
         for k in range(0, len(bougies) - FENETRE_AMPLITUDE + 1,
                        FENETRE_AMPLITUDE)]
     return 2 * sum(gardees) < len(gardees)
