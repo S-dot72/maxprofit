@@ -63,7 +63,8 @@ from maxprofit.live.plan_demo import (
     protocole, rapatrier, reference8, series, simples, simulation, stabilite,
     strict, ticks)
 from maxprofit.hosting.pilotage import (
-    Pilote, alerte_sans_configuration, consigne_de_la_base, gouverne)
+    Pilote, alerte_sans_configuration, consigne_de_la_base, gouverne,
+    reglage_lance)
 from maxprofit.hosting.rotation import ARRET_FORCE_SEC, CODE_BASCULE, Rotation
 from maxprofit.hosting.telegram import BotExploitation, ClientTelegram
 
@@ -395,7 +396,9 @@ async def _servir(args) -> int:
             log.exception("Configuration illisible : la course suit "
                           "l'environnement.")
             return None
-        return reglage if gouverne(reglage) else None
+        # Le réglage LANCÉ : un /capital en attente n'est pas appliqué par un
+        # redémarrage du service, seulement par /demarrer.
+        return reglage_lance(reglage) if gouverne(reglage) else None
 
     async with aiohttp.ClientSession() as http:
         bot = _fabriquer_bot(http)

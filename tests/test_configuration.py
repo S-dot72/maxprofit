@@ -140,6 +140,7 @@ class SuperviseurFactice:
     def __init__(self, course=None):
         self._course = course
         self.relances = 0
+        self.immediates = []
         self.suspensions = []
         self.vivant = False
         #: Un arrêt demandé que la course n'a pas encore appliqué.
@@ -148,8 +149,9 @@ class SuperviseurFactice:
     def tourne(self):
         return self.vivant
 
-    def relancer(self):
+    def relancer(self, tout_de_suite=False):
         self.relances += 1
+        self.immediates.append(tout_de_suite)
         self.vivant = True
         return "La course démarre."
 
@@ -522,6 +524,51 @@ def test_recaler_demande_l_ecart_sans_nouvelle_campagne(pilote):
     assert course.demande_recalage is None
 
 
+def test_recaler_ne_touche_pas_au_capital_demande_pour_le_prochain_plan(
+        pilote):
+    """Le recalage corrige le plan qui tourne ; /capital et /sessions
+    attendent /demarrer."""
+    import threading
+    from types import SimpleNamespace
+
+    from maxprofit.hosting.pilotage import reglage_lance
+    pilote("demarrer")
+    cfg = pilote.charger()
+    pilote("capital", "500")
+    pilote("sessions", "4")
+    pilote.sup._course = SimpleNamespace(
+        _verrou_demandes=threading.Lock(), demande_recalage=None,
+        journal=SimpleNamespace(campagne=cfg.campagne), au_repos=lambda: True,
+        etat=SimpleNamespace(solde=240.0, solde_broker=238.0,
+                             plan=SimpleNamespace(capital_initial=250.0)))
+    assert "Recalage demandé" in pilote("recaler")
+    relue = pilote.charger()
+    assert (relue.capital, relue.sessions_par_jour) == (500, 4)
+    lance = reglage_lance(relue)
+    assert (lance.capital, lance.sessions_par_jour) == (248.0, 6)
+    assert "Nouveau plan, au jour 1, sur 500.00 $" in pilote("demarrer")
+
+
+def test_le_reglage_lance_se_relit_en_entier():
+    from maxprofit.hosting.pilotage import reglage_lance, signature
+    from dataclasses import replace
+    lance = Configuration(mode="trading", compte="reel", capital=321.5,
+                          gagnants=2, trades=9, sessions_par_jour=5,
+                          pas_max=4, filtres="qualite", lancee_ts=1,
+                          campagne="c", capital_lance=321.5)
+    lance = replace(lance, signature_lancee=signature(lance))
+    change = replace(lance, mode="plan", compte="demo", capital=10.0,
+                     capital_demande=True, gagnants=1, trades=3,
+                     sessions_par_jour=1, pas_max=1, filtres="aucun")
+    assert reglage_lance(change) == lance
+    # Lancé avant le 14/12 : seul son capital est connu.
+    ancien = replace(change, signature_lancee="")
+    assert reglage_lance(ancien) == replace(ancien, capital=321.5,
+                                            capital_demande=False)
+    # Jamais lancé : rien à rétablir.
+    assert reglage_lance(Configuration(capital=77)).capital == 77
+
+
 def test_recaler_est_une_commande_de_pilotage_reservee():
     from maxprofit.hosting.pilotage import COMMANDES as PILOTAGE, LECTURE
     from maxprofit.hosting.telegram import COMMANDES, COMMANDES_DE_PILOTAGE
@@ -598,6 +645,6 @@ def test_demarrer_reprendre_relance_la_meme_campagne(pilote):
     assert "Déjà lancé" in pilote("demarrer", "reprendre")
     pilote.sup.vivant = False                    # retenue par le garde-fou
     reponse = pilote("demarrer", "reprendre")
-    assert "Reprise" in reponse and campagne in reponse
+    assert "Départ" in reponse and campagne in reponse, "rien d'enregistré"
     assert pilote.charger().campagne == campagne, "même campagne"
     assert pilote.sup.relances == 2

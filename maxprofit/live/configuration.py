@@ -89,6 +89,11 @@ class Configuration:
     #: Le capital du dernier lancement : s'il n'a pas été retouché, une
     #: relance en cours de plan repart du solde atteint, pas de ce chiffre.
     capital_lance: float = 0.0
+    #: /capital a été envoyé depuis le lancement : ce montant est celui du
+    #: prochain plan, même s'il est identique à celui du plan lancé. Sans ce
+    #: repère, retaper 250 après un plan lancé à 250 ne changeait rien, et
+    #: /demarrer reprenait l'ancien (28/12).
+    capital_demande: bool = False
     #: Le réglage tel qu'il a été LANCÉ (`pilotage.signature`). Sans lui,
     #: `/demarrer` comparait le réglage enregistré — déjà modifié par
     #: /capital — à lui-même, et répondait « Déjà lancé » : un changement fait
@@ -262,7 +267,8 @@ class Configuration:
             if not 10 <= capital <= 1_000_000:
                 raise BotError("Le capital doit être entre 10 $ et "
                                "1 000 000 $.")
-            return replace(self, capital=round(capital, 2))
+            return replace(self, capital=round(capital, 2),
+                           capital_demande=True)
         if reglage == "risque":
             trouve = re.fullmatch(r"(\d+)\s*(?:/|sur|\s)\s*(\d+)", brut)
             if not trouve:

@@ -59,11 +59,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Awaitable, Callable
 
 from maxprofit.hosting import version as version_deployee
 from maxprofit.hosting.operateurs import Role, TropDAdmins
+from maxprofit.hosting.pilotage import REGLAGES
 
 import aiohttp
 
@@ -272,12 +274,13 @@ COMMANDES = [
     ("configurer", "Régler le bot pas à pas"),
     ("mode", "plan ou trading (trading seul) (admin)"),
     ("compte", "demo ou reel (admin)"),
-    ("capital", "Capital de départ, ex. /capital 250 (admin)"),
+    ("capital", "Capital d'un nouveau plan, ex. /capital 250 (admin)"),
     ("risque", "N gagnants sur M trades, ex. /risque 1/7 (admin)"),
     ("sessions", "Sessions par jour, ex. /sessions 6 (admin)"),
     ("pas", "Pas de martingale par session, ex. /pas 3 (admin)"),
     ("filtres", "Filtres de qualité des signaux : /filtres qualite (admin)"),
     ("demarrer", "Lancer la course, ou reprendre le plan arrêté (admin)"),
+    ("demarrer_nouveau", "Nouveau plan au jour 1, sur le même capital (admin)"),
     ("arreter", "Arrêter la course, la collecte continue (admin)"),
     ("paires", "Paires actuellement suivies"),
     ("diag", "Ce que la bibliotheque recoit vraiment (admin)"),
@@ -343,7 +346,8 @@ AIDE = (
     "/configurer — régler pas à pas\n"
     "/configuration — le réglage et sa projection à 30 jours\n"
     "/mode, /compte, /capital, /risque, /sessions — modifier\n"
-    "/demarrer — lancer ou reprendre · /arreter — arrêter\n\n"
+    "/demarrer — lancer ou reprendre · /arreter — arrêter\n"
+    "/demarrer_nouveau — nouveau plan, sur le même capital\n\n"
     "<b>Administration</b>\n"
     "/ssid <i>jeton</i> — installer un nouveau jeton de session\n"
     "/operateurs — qui a accès\n"
@@ -369,6 +373,10 @@ RESERVE_ADMIN = (
 #: Une demi-heure : assez pour absorber une boucle de redémarrages, assez peu
 #: pour qu'une panne qui dure se rappelle au souvenir.
 SILENCE_ALERTE_SEC = 1800
+
+#: Combien de temps, après « /capital » seul, le message suivant est lu comme
+#: la valeur demandée.
+ATTENTE_VALEUR_SEC = 600
 
 INSCRIPTION = (
     "🔒 <b>Accès réservé</b>\n\n"
@@ -608,6 +616,9 @@ réseau, et de ne jamais devenir l'endroit où une règle métier se glisse.
         #: `(commande, argument) -> réponse` : /configuration, /mode,
         #: /capital… /demarrer, /arreter.
         self._piloter: Callable[[str, str], Awaitable[str]] | None = None
+        #: conversation -> (réglage, limite) : touché dans le menu, /capital
+        #: part sans montant, et « 250 » seul ne donnait que l'aide.
+        self._valeur_attendue: dict[str, tuple[str, float]] = {}
         self._offset = 0
         self.actif = True
         #: Empreinte -> instant du dernier envoi, pour ne pas répéter la même
@@ -748,6 +759,13 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
             log.warning("Message ignoré : %s (%s) n'est pas inscrit.", chat, nom)
             await self.client.envoyer(chat, INSCRIPTION)
             return
+
+        reglage, limite = self._valeur_attendue.pop(chat, ("", 0.0))
+        # Ni une commande, ni une touche du clavier : elles commencent par
+        # « / » ou par un émoji.
+        if reglage and time.monotonic() < limite \
+                and re.match(r"[\w$]", texte):
+            texte = f"/{reglage} {texte}"
 
         if texte.startswith("/diag"):
             # Reserve aux administrateurs : il expose l'interieur du client du
@@ -1535,6 +1553,9 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
             elif self._piloter is None:
                 await self.client.envoyer(chat, "Course indisponible.", CLAVIER)
             else:
+                if commande in REGLAGES and not argument:
+                    self._valeur_attendue[chat] = (
+                        commande, time.monotonic() + ATTENTE_VALEUR_SEC)
                 await self.client.envoyer(
                     chat, await self._piloter(commande, argument), CLAVIER)
         elif texte.startswith("/etat") or texte.startswith("📊"):

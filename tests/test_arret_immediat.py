@@ -16,7 +16,7 @@ from maxprofit.core.types import Direction, Signal
 from maxprofit.execution.journal import JournalExecution
 from maxprofit.hosting import course as H
 from maxprofit.hosting.course import SuperviseurCourse
-from maxprofit.hosting.pilotage import Pilote
+from maxprofit.hosting.pilotage import Pilote, reglage_lance
 from maxprofit.live import plan_demo as P
 from maxprofit.live.plan_demo import CoursePlanDemo
 from maxprofit.store.db import open_read_write
@@ -121,6 +121,11 @@ def _resultats(s):
         base.close()
 
 
+#: La fin de « Course arrêtée », quand /demarrer reprendrait le même plan.
+NOUVEAU = ("\n🆕 Nouveau plan, au jour 1 : /demarrer_nouveau sur le même "
+           "capital, /capital sur un autre montant")
+
+
 def _attendre(condition, limite=5.0):
     fin = time.monotonic() + limite
     while time.monotonic() < fin:
@@ -170,7 +175,7 @@ def test_arreter_propose_de_confirmer_et_la_confirmation_arrete(monter):
     assert s.suspendre(tout_de_suite=True) == "Plus aucun ordre ne part."
     assert _arretee(s) == [
         "⏹ <b>Course arrêtée</b>. La collecte continue. /demarrer reprend le "
-        "même plan, au pas 2/2 de la session en cours."]
+        "même plan, au pas 2/2 de la session en cours." + NOUVEAU]
     assert len(s.courtier.places) == 1
     # Rien n'est perdu : la session attend, telle quelle.
     assert c.etat.session.pas_joues == 1 and c.etat.sessions_interrompues == 0
@@ -185,7 +190,7 @@ def test_sans_confirmer_la_session_se_termine_et_aucune_autre_ne_s_ouvre(
     s.suspendre()
     suite.set()
     assert _arretee(s) == ["⏹ <b>Course arrêtée</b>. La collecte continue. "
-                           "/demarrer reprend le même plan."]
+                           "/demarrer reprend le même plan." + NOUVEAU]
     assert len(s.courtier.places) == 2, "le pas 2, puis plus rien"
     assert s.courses[0].etat.session is None
 
@@ -220,7 +225,7 @@ def test_l_ordre_deja_parti_va_a_son_terme_et_son_resultat_est_note(
     time.sleep(0.05)
     assert s.tourne(), "elle attend le résultat"
     s.courtier.echeance.set()
-    assert _arretee(s)[0].endswith(f"le même plan{reste}.")
+    assert _arretee(s)[0].endswith(f"le même plan{reste}.{NOUVEAU}")
     assert len(s.courtier.places) == 1
     assert _resultats(s) == [resultat]
 
@@ -355,6 +360,7 @@ def test_ce_qu_une_consigne_laisse_partir():
     permis = lambda: (s.ordre_permis(True), s.ordre_permis(False))
     assert permis() == (True, True)
     for consigne, attendu in ((H.RELANCER, (True, False)),
+                              (H.RELANCER_MAINTENANT, (False, False)),
                               (H.ARRETER, (True, False)),
                               (H.ARRETER_MAINTENANT, (False, False))):
         s._consigne = consigne
@@ -382,7 +388,8 @@ def test_un_arret_pendant_la_connexion_ne_laisse_partir_aucun_ordre(monter):
     assert connexion.wait(5)
     assert s.suspendre() == "Plus aucun ordre ne part."
     suite.set()
-    assert _arretee(s)[-1].endswith("au pas 2/2 de la session en cours.")
+    assert _arretee(s)[-1].endswith("au pas 2/2 de la session en cours."
+                                    + NOUVEAU)
     assert len(s.courses) == 2 and len(s.courtier.places) == 1
 
 
@@ -582,7 +589,7 @@ def pilote(monter):
     """Les commandes de Telegram, branchées comme dans le service."""
     boite = []
     s = monter(["loose"], chercher=UN_SEUL_SIGNAL, demarrer=False,
-               configuration=lambda: boite[0].charger())
+               configuration=lambda: reglage_lance(boite[0].charger()))
     p = Pilote(lambda: open_read_write(s.chemin), lambda: s, "plan-demo-v2")
     boite.append(p)
     p.sup = s
@@ -657,8 +664,9 @@ def test_demarrer_apres_un_arret_reprend_le_meme_plan(pilote):
     reponse = pilote("demarrer")
     assert reponse == (
         f"▶️ <b>Reprise</b> du plan {lancee.campagne} : jour 6, solde "
-        f"262.40 $. La course démarre.\nPour un nouveau plan, au jour 1 : "
-        f"/demarrer_nouveau")
+        f"262.40 $. La course démarre.\n🆕 Nouveau plan, au jour 1 : "
+        f"/demarrer_nouveau sur le même capital (200.00 $), /capital sur un "
+        f"autre montant")
     assert pilote.charger() == lancee
     assert _attendre(lambda: len(pilote.sup.courses) == 2)
     reprise = pilote.sup.courses[1]
@@ -685,9 +693,16 @@ def test_un_nouveau_reglage_en_attente_survit_a_un_arret_annule(pilote):
     _pas_perdu(pilote.sup)
     pilote("capital", "500")
     time.sleep(1.1)                 # la campagne porte la seconde du lancement
-    assert "✅ <b>Lancé.</b> Une session est en cours" in pilote("demarrer")
-    assert pilote.sup.resume().startswith("🟢"), "une relance, pas un arrêt"
+    assert pilote("demarrer").startswith(
+        "✅ <b>Lancé.</b> Nouveau plan, au jour 1, sur 500.00 $. Une session "
+        "est en cours : la course repartira avec ce réglage dès qu'elle sera "
+        "terminée. Pour ne pas l'attendre : /demarrer_maintenant\n")
+    assert pilote.sup.resume().startswith(
+        "🔄 <b>nouveau réglage en attente</b> — "), "une relance, pas un arrêt"
     nouvelle = pilote.charger()
+    assert pilote("configuration").endswith(
+        "⏳ L'ancien plan finit sa session avant de laisser la place à "
+        "celui-ci. Pour ne pas l'attendre : /demarrer_maintenant")
     pilote("arreter")
     assert pilote("demarrer").startswith(
         "▶️ Une session est en cours : la course repartira avec ce réglage")
@@ -711,17 +726,50 @@ def test_un_reglage_jamais_joue_garde_son_capital(pilote):
     assert pilote.charger().capital == 500
 
 
-def test_un_nouveau_plan_repart_du_solde_atteint(pilote):
+def test_demarrer_nouveau_repart_du_capital_de_l_ancien_plan(pilote):
+    """« Remets la possibilité de créer un nouveau plan avec le même capital
+    que l'ancien » (28/12) : il partait du solde atteint."""
     pilote("capital", "200")
     pilote("demarrer")
     ancienne = pilote.charger().campagne
     _arreter_au_jour_6(pilote)
     assert "calculé sur le solde atteint, 262.40 $" in pilote("configuration")
     time.sleep(1.1)                 # la campagne porte la seconde du lancement
-    assert "✅ <b>Lancé.</b>" in pilote("demarrer", "nouveau")
+    assert pilote("demarrer", "nouveau").startswith(
+        "✅ <b>Lancé.</b> Nouveau plan, au jour 1, sur 200.00 $. ")
     cfg = pilote.charger()
-    assert cfg.capital == pytest.approx(262.40) and cfg.campagne != ancienne
+    assert cfg.capital == 200 and cfg.campagne != ancienne
     assert cfg.campagnes_precedentes == ["plan-demo-v2", ancienne]
+    etat = _campagne_en_route(pilote, cfg.campagne).etat
+    assert (etat.jour, etat.solde, etat.session) == (1, 200.0, None)
+
+
+def test_demarrer_nouveau_pendant_la_course(pilote):
+    """Sans arrêt : même capital, dans un autre plan, dès la fin de la
+    session, ou tout de suite."""
+    pilote("capital", "200")
+    pilote("demarrer")
+    _pas_perdu(pilote.sup)
+    ancienne = pilote.charger().campagne
+    time.sleep(1.1)
+    reponse = pilote("demarrer", "nouveau maintenant")
+    assert reponse.startswith("✅ <b>Lancé.</b> Nouveau plan, au jour 1, sur "
+                              "200.00 $. La course repart avec ce réglage")
+    cfg = pilote.charger()
+    assert cfg.capital == 200 and cfg.campagne != ancienne
+    assert _campagne_en_route(pilote, cfg.campagne).etat.solde == 200
+
+
+def test_demarrer_nouveau_garde_le_capital_demande(pilote):
+    pilote("capital", "200")
+    pilote("demarrer")
+    _arreter_au_jour_6(pilote)
+    pilote("capital", "500")
+    pilote("sessions", "4")
+    time.sleep(1.1)
+    pilote("demarrer", "nouveau")
+    cfg = pilote.charger()
+    assert (cfg.capital, cfg.sessions_par_jour) == (500, 4)
 
 
 def test_un_reglage_change_apres_l_arret_ouvre_un_plan_sur_le_solde_atteint(
@@ -730,9 +778,11 @@ def test_un_reglage_change_apres_l_arret_ouvre_un_plan_sur_le_solde_atteint(
     pilote("demarrer")
     ancienne = pilote.charger().campagne
     _arreter_au_jour_6(pilote)
-    pilote("sessions", "4")
-    assert "Le réglage a changé" in pilote("demarrer", "reprendre")
-    assert not pilote.sup.tourne()
+    assert pilote("sessions", "4").endswith(
+        "\n\n(calculé sur le solde atteint, 262.40 $)\n\n"
+        "🆕 /demarrer ouvre un <b>nouveau plan</b>, au jour 1, sur 262.40 $.\n"
+        "🆕 Sur le même capital que l'ancien, 200.00 $ : /demarrer_nouveau\n"
+        "▶️ Pour garder l'ancien (jour 6, 262.40 $) : /demarrer_reprendre")
     time.sleep(1.1)
     assert "✅ <b>Lancé.</b>" in pilote("demarrer")
     cfg = pilote.charger()
@@ -763,7 +813,8 @@ def test_une_course_abandonnee_reprend_le_meme_plan(pilote, monkeypatch):
     assert _attendre(lambda: pilote.sup.abandonnee and not pilote.sup.tourne())
     assert HEURE.search(pilote.sup.messages[-1])
     assert "/demarrer reprend le même plan" in pilote.sup.messages[-1]
-    assert "Reprise" in pilote("demarrer")
+    assert f"Départ</b> du plan {lancee.campagne} : jour 1" in pilote(
+        "demarrer"), "elle n'avait encore rien joué"
     assert pilote.charger() == lancee
     assert _attendre(lambda: pilote.sup.courses)
 
@@ -786,6 +837,167 @@ def test_base_injoignable_la_course_s_arrete_quand_meme(pilote, monkeypatch):
     assert pilote.charger().lancee, "rien d'enregistré : le message le dit"
     assert "pas pu être" not in pilote("arreter")
     assert not pilote.charger().lancee
+
+
+# --- un nouveau plan ------------------------------------------------------------
+
+def _campagne_en_route(p, campagne):
+    assert _attendre(lambda: p.sup.courses
+                     and p.sup.courses[-1].journal.campagne == campagne)
+    return p.sup.courses[-1]
+
+
+@pytest.mark.parametrize("montant", ["200", "300"])
+def test_le_capital_demande_ouvre_un_nouveau_plan_meme_identique(pilote,
+                                                                 montant):
+    """« Je n'arrive pas à changer le capital, j'ai fait arrêter mais je ne
+    peux pas configurer un nouveau plan » (28/12). Le montant du lancement,
+    retapé, était ignoré : le bot affichait le solde atteint et /demarrer
+    reprenait l'ancien plan."""
+    pilote("capital", "200")
+    pilote("demarrer")
+    ancienne = pilote.charger().campagne
+    _arreter_au_jour_6(pilote)
+    reponse = pilote("capital", montant)
+    assert f"Capital : <b>{montant}.00 $</b>" in reponse
+    assert "solde atteint" not in reponse
+    assert reponse.endswith(
+        f"🆕 /demarrer ouvre un <b>nouveau plan</b>, au jour 1, sur "
+        f"{montant}.00 $.\n▶️ Pour garder l'ancien (jour 6, 262.40 $) : "
+        f"/demarrer_reprendre")
+    assert pilote("configuration") in reponse, "redit à chaque affichage"
+    time.sleep(1.1)                 # la campagne porte la seconde du lancement
+    assert pilote("demarrer").startswith(
+        f"✅ <b>Lancé.</b> Nouveau plan, au jour 1, sur {montant}.00 $. "
+        f"La course démarre.\n")
+    cfg = pilote.charger()
+    assert cfg.campagne != ancienne and cfg.capital == float(montant)
+    etat = _campagne_en_route(pilote, cfg.campagne).etat
+    assert (etat.jour, etat.solde, etat.plan.capital_initial, etat.session) \
+        == (1, float(montant), float(montant), None)
+    # Lancé, il n'est plus « demandé » : /demarrer ne rouvre pas un plan.
+    assert "Déjà lancé" in pilote("demarrer")
+
+
+def test_le_capital_demande_en_cours_de_course_attend_demarrer(pilote):
+    pilote("demarrer")
+    _pas_perdu(pilote.sup)
+    ancienne = pilote.charger().campagne
+    assert pilote("capital", "250").endswith(
+        "ℹ️ La course en cours garde l'ancien réglage : /demarrer pour "
+        "appliquer celui-ci, dans un nouveau plan au jour 1, sur 250.00 $.")
+    assert pilote.charger().campagne == ancienne
+    time.sleep(1.1)
+    assert "Nouveau plan, au jour 1, sur 250.00 $" in pilote("demarrer")
+    assert pilote.charger().campagne != ancienne
+
+
+def test_reprendre_garde_l_ancien_plan_et_oublie_le_capital_demande(pilote):
+    pilote("demarrer")
+    lancee = pilote.charger()
+    _arreter_au_jour_6(pilote)
+    pilote("capital", "500")
+    pilote("sessions", "4")
+    reponse = pilote("demarrer", "reprendre")
+    assert reponse.startswith(f"▶️ <b>Reprise</b> du plan {lancee.campagne} : "
+                              f"jour 6, solde 262.40 $.")
+    assert reponse.endswith("\nVos changements de réglage sont annulés.")
+    assert pilote.charger() == lancee
+    assert _attendre(lambda: len(pilote.sup.courses) == 2)
+    assert "annulés" not in pilote("demarrer", "reprendre")
+
+
+def test_rien_de_change_le_bot_dit_que_demarrer_reprendra(pilote):
+    assert "/demarrer reprend" not in pilote("configuration")
+    pilote("demarrer")
+    assert "/demarrer reprend" not in pilote("configuration")
+    _arreter_au_jour_6(pilote)
+    assert pilote("configuration").endswith(
+        "\n\n▶️ /demarrer reprend le plan arrêté (jour 6, 262.40 $).\n"
+        "🆕 Nouveau plan, au jour 1 : /demarrer_nouveau sur le même capital "
+        "(250.00 $), /capital sur un autre montant")
+
+
+def test_un_redemarrage_n_applique_pas_le_capital_en_attente(pilote):
+    """Le solde du plan vaut capital + profits : reconstruite sur le réglage
+    enregistré, la course ajoutait 250 $ à l'ancien plan."""
+    pilote("demarrer")
+    solde = _pas_perdu(pilote.sup).etat
+    pilote("capital", "500")
+    pilote("risque", "2/7")
+    pilote("sessions", "4")
+    c = pilote.sup._fabriquer()                    # le service redémarre
+    c.rafraichir_le_solde()
+    perdu = pilote.sup.courtier.mises_recues[0]
+    assert c.etat.solde == pytest.approx(250 - perdu)
+    assert c.etat.plan == solde.plan
+    assert pilote.charger().capital == 500, "il attend toujours /demarrer"
+
+
+def test_demarrer_maintenant_n_attend_pas_la_fin_de_la_session(pilote):
+    """En mode strict, le pas suivant attend une englobante, parfois des
+    heures : le nouveau plan attendait avec lui."""
+    pilote("demarrer")
+    _pas_perdu(pilote.sup)
+    pilote("capital", "500")
+    time.sleep(1.1)
+    assert "/demarrer_maintenant" in pilote("demarrer")
+    nouvelle = pilote.charger()
+    time.sleep(0.1)
+    assert len(pilote.sup.courses) == 1, "la session d'abord"
+    assert pilote("demarrer", "maintenant").startswith(
+        "▶️ La course repart avec ce réglage dans un instant.")
+    etat = _campagne_en_route(pilote, nouvelle.campagne).etat
+    assert etat.solde == 500 and etat.session is None
+    assert pilote.charger() == nouvelle
+    time.sleep(0.2)
+    assert len(pilote.sup.courses) == 2, "la consigne ne sert qu'une fois"
+    assert len(pilote.sup.courtier.places) == 1, "le pas 2 n'est pas joué"
+    assert any("Course relancée" in m and "sur le nouveau réglage" in m
+               for m in pilote.sup.messages)
+
+
+def test_demarrer_maintenant_attend_l_ordre_deja_parti(pilote):
+    pilote.sup.courtier.retenir = True
+    pilote("demarrer")
+    assert pilote.sup.courtier.en_vol.wait(5)
+    pilote("capital", "500")
+    time.sleep(1.1)
+    assert "Un ordre est déjà parti : la course repartira avec ce réglage " \
+           "dès que son résultat sera noté." in pilote("demarrer", "maintenant")
+    time.sleep(0.1)
+    assert len(pilote.sup.courses) == 1
+    # Un arrêt demandé entre-temps ne fait pas rejouer la session abandonnée.
+    assert "Plus aucun ordre ne part." in pilote("arreter")
+    pilote("demarrer", "maintenant")
+    pilote.sup.courtier.echeance.set()
+    _campagne_en_route(pilote, pilote.charger().campagne)
+    assert len(pilote.sup.courtier.places) == 1
+    assert _resultats(pilote.sup) == ["loose"]
+
+
+def test_arreter_pendant_qu_un_nouveau_plan_attend(pilote):
+    """« /demarrer reprend le même plan, au pas 2/2 » aurait fait croire que
+    le nouveau plan était perdu."""
+    pilote("demarrer")
+    _pas_perdu(pilote.sup)
+    pilote("capital", "500")
+    time.sleep(1.1)
+    pilote("demarrer")
+    nouvelle = pilote.charger().campagne
+    pilote("arreter")               # annulé, puis redemandé : il attend encore
+    pilote("demarrer")
+    pilote("arreter", "confirmer")
+    assert _arretee(pilote.sup) == [
+        "⏹ <b>Course arrêtée</b>. La collecte continue. /demarrer lance le "
+        "nouveau plan."]
+    assert pilote("demarrer") == (
+        f"▶️ <b>Départ</b> du plan {nouvelle} : jour 1, 500.00 $. La course "
+        f"démarre.")
+    assert _campagne_en_route(pilote, nouvelle).etat.solde == 500
+    # Le plan suivant s'arrête comme les autres.
+    pilote("arreter", "confirmer")
+    assert _arretee(pilote.sup)[-1].endswith("reprend le même plan." + NOUVEAU)
 
 
 # --- Telegram -------------------------------------------------------------------
