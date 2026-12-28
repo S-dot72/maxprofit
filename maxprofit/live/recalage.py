@@ -23,6 +23,18 @@ en route, et le payout réellement appliqué à 4 h.
 - Dénouement SANS ATTENTE : on relit l'historique du broker après l'échéance.
   Attendre 4 h comme `denouer` le fait pour 15 min bloquerait la course.
 - `RECALAGE_DEMO=0` l'éteint sans commit.
+
+LE CALENDRIER DES FERMETURES, trouvé le 28/12 sur 1 051 fermetures de 114
+actifs OTC (`risque_de_fermeture`) : la suivante tombe entre 3 et 12 jours
+après la dernière, au hasard ; un samedi ou un dimanche, à l'heure du broker,
+elle est repoussée de 2 jours. Jamais au-delà de 14 jours. Règle figée sur
+13/09-25/09 et 10/10-26/11, puis vérifiée sur 25/09-07/10 et 20-24/12 : risque
+annoncé 4,6 / 7,3 / 14,0 / 25,5 / 59,4 %, observé 4,6 / 7,4 / 13,2 / 34,2 /
+55,6 % ; aucune fermeture sur 25 065 cas annoncés impossibles. (Le week-end à
+l'heure du broker a été ajouté après ce contrôle ; en UTC, il passait déjà.)
+Paris de la règle au rejeu : 53 gagnés sur 94, 57,7 % attendus. Depuis, le jeu
+en démo entre quand ce risque atteint `RISQUE_MIN`, au lieu de la règle
+« lundi ou mardi, 10 à 14 jours », que l'outil pré-inscrit garde.
 """
 
 from __future__ import annotations
@@ -36,6 +48,7 @@ import os
 import time
 import urllib.request
 import zipfile
+from collections.abc import Iterable
 
 from maxprofit.core.payout import au_plafond
 
@@ -168,6 +181,58 @@ def lire_bce(depuis: int) -> dict[str, dict[str, float]]:
     return fixes
 
 
+# --- le calendrier des fermetures --------------------------------------------
+
+JOUR = 86400
+DELAI_MIN_J, DELAI_MAX_J, REPORT_J = 3, 12, 2
+#: Le week-end du broker commence le vendredi à 22 h UTC : il est à UTC+2.
+HEURE_BROKER_SEC = 2 * 3600
+#: Un pari de 4 h gagne à coup sûr si la fermeture tombe dedans, une fois sur
+#: deux sinon : à 10 % de risque, 55 % de réussite attendue.
+RISQUE_MIN = 0.10
+
+
+def _week_end(t: int) -> int:
+    """Les secondes de week-end écoulées de l'origine à `t`, heure du broker
+    (le 3 janvier 1970 est un samedi)."""
+    semaines, reste = divmod(t + HEURE_BROKER_SEC - 2 * JOUR, 7 * JOUR)
+    return semaines * 2 * JOUR + min(reste, 2 * JOUR)
+
+
+def _part(derniere: int, a: int, b: int) -> int:
+    """La part des délais possibles après `derniere` qui tombe dans [a, b[,
+    reports du week-end compris."""
+    debut, fin = derniere + DELAI_MIN_J * JOUR, derniere + DELAI_MAX_J * JOUR
+    u, v = max(a, debut), min(b, fin)
+    part = v - u - (_week_end(v) - _week_end(u)) if v > u else 0
+    u, v = max(a - REPORT_J * JOUR, debut), min(b - REPORT_J * JOUR, fin)
+    return part + (_week_end(v) - _week_end(u) if v > u else 0)
+
+
+def risque_de_fermeture(derniere: int | None, couvert_depuis: int | None,
+                        t: int, duree: int = ECHEANCE_SEC - MARGE_SAUT_SEC
+                        ) -> float | None:
+    """La probabilité qu'une fermeture commence dans [t, t + duree[.
+
+    Sans fermeture connue depuis le début des relevés (`couvert_depuis`, une
+    base neuve), moyenne sur toutes les dates possibles de la dernière. `None`
+    quand le calendrier ne dit rien : plus de 14 jours sans fermeture.
+    """
+    if derniere is not None:
+        possibles: Iterable[int] = (derniere,)
+    elif couvert_depuis is not None:
+        possibles = (x for x in range(
+            t - (DELAI_MAX_J + REPORT_J) * JOUR, couvert_depuis, 3600)
+            if _week_end(x + 1) == _week_end(x))
+    else:
+        return None
+    dedans = reste = 0
+    for x in possibles:
+        dedans += _part(x, t, t + duree)
+        reste += _part(x, t, x + (DELAI_MAX_J + REPORT_J) * JOUR + 1)
+    return dedans / reste if reste else None
+
+
 # --- le jeu en ordres démo ---------------------------------------------------
 
 CAMPAGNE = "recalage-demo"
@@ -217,6 +282,10 @@ class RecalageDemo:
         self._dernier_tour = -math.inf
         self._tentees: set[tuple[str, int]] = set()
         self._erreur_signalee = ""
+        #: Ce que la base a déjà rendu (`_points_en_base`).
+        self._lu_depuis: float = math.inf
+        self._points: dict[str, dict[int, bool]] = {}
+        self._payouts: dict[str, dict[int, int]] = {}
 
     # ---------------------------------------------------------------- tour
 
@@ -279,8 +348,7 @@ class RecalageDemo:
     def _entrer(self, t: int) -> None:
         heure = t - t % 3600
         self._tentees = {x for x in self._tentees if x[1] == heure}
-        if time.gmtime(t).tm_wday not in JOURS_UTC or \
-                t - heure > FENETRE_ENTREE_SEC:
+        if t - heure > FENETRE_ENTREE_SEC:
             return
         ouverts = len(self.journal.en_vol())
         if ouverts >= EN_VOL_MAX:
@@ -293,19 +361,25 @@ class RecalageDemo:
             if ex.accepte and ex.clic_ts_ms:
                 dernier[ex.pair] = max(dernier.get(ex.pair, 0),
                                        ex.clic_ts_ms // 1000)
-        points, payouts = self._lire_points(t - int((AGE_MAX_J + 6) * 86400))
+        points, payouts = self._lire_points(
+            t - (DELAI_MAX_J + REPORT_J + 1) * JOUR)
         for p in sorted(UNIVERS | EXTENSION):
             if (p, heure) in self._tentees or \
                     t - dernier.get(p, 0) < ECHEANCE_SEC:
                 continue
             serie = points.get(p, {})
             debut, ferme = etat_a(fermetures(serie), t)
-            age = age_jours(debut, min(serie) if serie else None, t)
+            if ferme:
+                continue
+            risque = risque_de_fermeture(debut, min(serie, default=None), t)
+            if risque is None or risque < RISQUE_MIN:
+                continue
             prix = self._dernier_prix(p, t)
             vrai = cours_bce(self._fixes, p, t)
             ecart = 100 * (prix / vrai - 1) if prix and vrai else None
             pay = payout_a(payouts.get(p, {}), t) if payouts.get(p) else None
-            if not eligible(t, age, ferme, ecart, pay):
+            if ecart is None or abs(ecart) < ECART_MIN_PCT or \
+                    pay is None or not au_plafond(pay):
                 continue
             self._tentees.add((p, heure))
             bail = self._bail()
@@ -318,8 +392,10 @@ class RecalageDemo:
             ex = self.courtier.placer(p, sens(ecart).lower(), ECHEANCE_SEC,
                                       mise=MISE)
             ex.brut = {**(ex.brut or {}), "contexte": {
-                "regle": "recalage_retard", "ecart_bce_pct": round(ecart, 3),
-                "age_jours": round(age, 2), "payout_flux": pay,
+                "regle": "recalage_risque", "ecart_bce_pct": round(ecart, 3),
+                "risque": round(risque, 4), "payout_flux": pay,
+                **({"age_jours": round((t - debut) / JOUR, 2)}
+                   if debut is not None else {}),
                 **({"extension": 1.0} if p in EXTENSION else {})}}
             self.journal.ecrire(ex)
             if ex.accepte:
@@ -327,7 +403,9 @@ class RecalageDemo:
                 self._prevenir(
                     f"🧪 <b>Recalage démo</b> : {p} {sens(ecart)} {MISE:.2f} $ "
                     f"sur 4 h — prix OTC {ecart:+.2f} % du cours BCE, "
-                    f"{age:.1f} j sans recalage, payout du flux {pay} %.")
+                    f"risque de fermeture {risque:.0%}, donc "
+                    f"{0.5 + risque / 2:.0%} de réussite attendue ; payout du "
+                    f"flux {pay} %.")
             else:
                 self._prevenir(
                     f"⛔ Recalage démo : {p} {sens(ecart)} 4 h REFUSÉ par le "
@@ -338,17 +416,30 @@ class RecalageDemo:
     # ----------------------------------------------------------- lectures
 
     def _points_en_base(self, depuis: int):
+        """Les changements d'ouverture et le dernier payout de chaque paire.
+
+        ⚠ Appelé chaque minute : tout relire (deux semaines, 22 paires)
+        épuiserait en quelques jours le quota de transfert de Neon. Après la
+        première fois, seule la dernière heure est relue.
+        """
         noms = sorted(UNIVERS | EXTENSION)
+        if depuis < self._lu_depuis:
+            self._lu_depuis, self._points, self._payouts = depuis, {}, {}
+        else:
+            depuis = max((t for v in self._payouts.values() for t in v),
+                         default=depuis + 3600) - 3600
         lignes = self._lecteur.conn.execute(
             f"SELECT pair, ts_sec, payout_pct, is_open FROM payouts "
-            f"WHERE ts_sec >= ? AND pair IN ({', '.join('?' * len(noms))})",
-            (depuis, *noms)).fetchall()
-        points: dict = {}
-        payouts: dict = {}
+            f"WHERE ts_sec >= ? AND pair IN ({', '.join('?' * len(noms))}) "
+            f"ORDER BY ts_sec", (depuis, *noms)).fetchall()
         for p, ts, v, o in lignes:
-            points.setdefault(p, {})[int(ts)] = bool(o)
-            payouts.setdefault(p, {})[int(ts)] = int(v)
-        return points, payouts
+            if int(ts) <= max(self._payouts.get(p, ()), default=-1):
+                continue
+            etats = self._points.setdefault(p, {})
+            if not etats or etats[max(etats)] != bool(o):
+                etats[int(ts)] = bool(o)
+            self._payouts[p] = {int(ts): int(v)}
+        return self._points, self._payouts
 
     def _prix_en_base(self, paire: str, t: int):
         bougies = self._lecteur.candles(paire, 60, t - 600, t + 60)
@@ -363,6 +454,7 @@ class RecalageDemo:
             return "Recalage démo : journal illisible"
         soldes = [e for e in tous if e.resultat in ("win", "loose", "draw")]
         gains = sum(e.resultat == "win" for e in soldes)
-        return (f"Recalage démo (1 $, 4 h, lun-mar) : {len(tous)} ordre(s), "
+        return (f"Recalage démo (1 $, 4 h, dès {RISQUE_MIN:.0%} de risque de "
+                f"fermeture) : {len(tous)} ordre(s), "
                 f"{len(tous) - len(soldes)} en vol, {gains}/{len(soldes)} "
                 f"gagné(s)")

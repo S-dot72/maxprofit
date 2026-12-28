@@ -2844,10 +2844,10 @@ def test_la_commande_plan_ne_montre_que_le_plan_et_ses_ordres(course):
     assert "Bougies" not in texte and "ticks" not in texte, "rien de la collecte"
 
 
-def test_mode_strict_apres_deux_pertes_evite_les_marques_qui_perdent(course, monkeypatch):
+def test_le_mode_strict_va_de_deux_pertes_au_premier_gain(course, monkeypatch):
     """20/12 : « une fois deux pertes accumulées on doit passer en mode
-    strict, éviter tous les signaux dans lesquels on perd le plus souvent »,
-    à partir des résultats des filtres du 24/12."""
+    strict », à partir du 24/12. Il n'écarte plus de signaux depuis le
+    28/12."""
     import maxprofit.live.plan_demo as P
     c = course([])
     def ordre(i, gagne, **ctx):
@@ -2858,30 +2858,23 @@ def test_mode_strict_apres_deux_pertes_evite_les_marques_qui_perdent(course, mon
                          order_id=f"m{i}", resultat="win" if gagne else "loose",
                          profit=0.92 if gagne else -1.0,
                          brut={"contexte": {"marquage": 1.0, **ctx}})
-    # Niveau évident : 10 gagnés sur 30 marqués, 20 sur 30 non marqués.
-    for i in range(30):
-        c.journal.ecrire(ordre(i, i < 10, marque_niveau_evident=1.0))
-    for i in range(30, 60):
-        c.journal.ecrire(ordre(i, i < 50))
-    c.journal.ecrire(ordre(60, False)); c.journal.ecrire(ordre(61, False))
+    c.journal.ecrire(ordre(0, False)); c.journal.ecrire(ordre(1, False))
     sig = lambda p: Signal(pair=p, direction=Direction.CALL, decided_at_ms=T0_MS,
                            expiry_sec=900, reason="t")
     retenus = [(sig("EURUSD_otc"), {"marque_niveau_evident": 1.0}),
                (sig("AUDCAD_otc"), {})]
     monkeypatch.setenv("MODE_STRICT", "1")
     monkeypatch.setattr(P, "MODE_STRICT_DEPUIS_UTC", 10**12)        # avant le 24/12
-    assert len(c._renforcer_apres_pertes(list(retenus))) == 2
+    c._renforcer_apres_pertes(retenus)
+    assert not c._renfort_actif and "renfort" not in retenus[0][1]
     monkeypatch.setattr(P, "MODE_STRICT_DEPUIS_UTC", 0)             # après
-    assert c.marques_du_mode_strict() == ("niveau_evident",)
-    gardes = c._renforcer_apres_pertes(list(retenus))
-    assert [g[0].pair for g in gardes] == ["AUDCAD_otc"]
-    assert gardes[0][1]["renfort"] == 1.0
-    # Dix pertes finissent les non marqués, puis les deux dernières.
-    assert "mode strict après 12 pertes d'affilée" in c._ligne_renfort()
-    assert "Niveau évident" in c._ligne_renfort()
-    # Un gain remet le compte à zéro : plus de tri.
-    c.journal.ecrire(ordre(62, True))
-    assert len(c._renforcer_apres_pertes(list(retenus))) == 2
+    gardes = c._renforcer_apres_pertes(retenus)
+    assert gardes == retenus and gardes[0][1]["renfort"] == 1.0
+    assert "mode strict après 2 pertes d'affilée" in c._ligne_renfort()
+    # Un gain remet le compte à zéro.
+    c.journal.ecrire(ordre(2, True))
+    c._renforcer_apres_pertes(retenus)
+    assert not c._renfort_actif
     # Coupé par l'interrupteur.
     monkeypatch.setenv("MODE_STRICT", "0")
     assert c._seuil_renfort() is None
