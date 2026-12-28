@@ -64,7 +64,8 @@ from datetime import datetime, timezone
 
 from maxprofit.apprentissage.contacts import (
     AncienNiveau, ancien_niveau, contacts, niveau_a_atteindre)
-from maxprofit.apprentissage.contexte import FENETRE, cassure_m1, marche_coince
+from maxprofit.apprentissage.contexte import (
+    FENETRE, cassure_m1, lecture_du_marche, marche_coince)
 from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
 from maxprofit.apprentissage.suspects import CONTACT_VISIBLE_MIN
@@ -399,7 +400,7 @@ MODE_STRICT_ELAN_30M = -3.31
 #: Ajouté au 1er palier le 27/12 (« Fais ce qu'il faut ») : la cassure M1,
 #: la touche passe sous le dernier creux d'une minute et clôture au-delà
 #: (`apprentissage.contexte.cassure_m1`). Seul critère du 27/12 confirmé hors
-#: échantillon : 47,7 % contre 53,7 % (06-27/12) ; après 2 pertes, sur nos
+#: échantillon : 47,7 % contre 53,7 % (20-27/12) ; après 2 pertes, sur nos
 #: ordres, 46,2 % contre 56,0 %. Écarte environ un signal sur deux.
 MODE_STRICT_CASSURE_M1 = "cassure_m1"
 MODE_STRICT_CONTACTS_APRES_PERTES = 3
@@ -447,6 +448,30 @@ def motifs_du_mode_strict(ctx, pertes: int,
             or (precedent is not None and precedent <= CONTACT_VISIBLE_MIN)):
         motifs.append("contact_vu")
     return motifs
+
+
+#: LA LECTURE DU MARCHÉ, HORS DU MODE STRICT, demandée le 27/12 : « même si le
+#: mode strict n'est pas actif, ça ne veut pas dire qu'on doit prendre n'importe
+#: quel trade ». Dès que tant de signes sur 5 vont contre le trade, il n'est
+#: pas joué. À 15 min, jusqu'à 2 signes contre 3 et plus : 53,8 % (4 099) contre
+#: 48,4 % (2 565) au rejeu de septembre à décembre, et 52,8 % (417) contre
+#: 34,3 % (99) sur nos ordres. ⚠ Des signes ont été choisis en partie sur ces
+#: ordres, et l'écart est inversé du 26/11 au 05/12 (158 signaux).
+LECTURE_SIGNES_MIN = 3
+
+
+def signes_contraires(ctx) -> list[str]:
+    """Les signes, en clair, que le marché va contre ce trade. Sans virgule :
+    `SignalEcarte` les enregistre séparés par des virgules."""
+    return [libelle for libelle, vrai in (
+        ("tendance contraire", ctx.get("tendance_contraire") == 1.0),
+        ("niveau cassé puis rejeté",
+         ctx.get("niveau_casse_rejete") == 1.0),
+        ("cassure M1", ctx.get(MODE_STRICT_CASSURE_M1) == 1.0),
+        ("élan 30 min contraire",
+         ctx.get("elan_30m", 0.0) < MODE_STRICT_ELAN_30M),
+        ("heure en cours contraire",
+         ctx.get("mouvement_heure", 0.0) < -SEUIL_CONTRE_HEURE)) if vrai]
 
 
 #: Ce que le 2e palier ajoute, en clair.
@@ -820,6 +845,9 @@ class Etat:
     strict_palier: int = 0
     strict_depuis_ts: int = 0
     strict_ecartes: list[SignalEcarte] = field(default_factory=list)
+    #: Ceux que la lecture du marché a refusés hors du mode strict : à part,
+    #: /strict n'analyse que le sien.
+    lecture_ecartes: list[SignalEcarte] = field(default_factory=list)
 
     def noter(self, compteur: str, n: int = 1,
               ts_sec: int | None = None) -> None:
@@ -1133,7 +1161,7 @@ def mode_confirmation_m1() -> str:
 #: suivante mais une ENGLOBANTE dans le sens du trade, jusqu'à 3 bougies
 #: après lui, et seulement si la bougie du signal n'est pas une cassure M1.
 #: Rejeu, 15 min : 59,3 % (sept.-oct., vérification à l'aveugle), 58,8 %
-#: (14/10-26/11), 58,4 % (06-27/12) ; le retournement actuel, sur les mêmes
+#: (14/10-26/11), 58,4 % (20-27/12) ; le retournement actuel, sur les mêmes
 #: signaux : ~50 %, comme nos ordres réels.
 #: Quel que soit `CONFIRMATION_M1` depuis le 28/12 (« Active l'entrée
 #: englobante en mode strict ») : à « 0 », le réglage de Render, elle était
@@ -1688,7 +1716,7 @@ class CoursePlanDemo:
         self.etat.paires_perdantes = sorted(ecartees)
         if not retenus:
             return None
-        retenus = self._renforcer_apres_pertes(retenus)
+        retenus = self._lire_le_marche(self._renforcer_apres_pertes(retenus))
         if not retenus:
             return None
         # ⚠ LA MEILLEURE PAIRE D'ABORD, pas la première trouvée.
@@ -1779,6 +1807,10 @@ class CoursePlanDemo:
         coince = marche_coince([b for b in bougies if b.ts_sec <= fin])
         if coince is not None:
             ctx["marche_coince"] = coince
+        tendance, rejet = lecture_du_marche(
+            bougies, signal.direction is Direction.CALL)
+        ctx["tendance_contraire"] = float(tendance)
+        ctx["niveau_casse_rejete"] = float(rejet)
         if self._contre_l_heure_en_cours(paire, signal, ctx):
             if "contre_heure" in FILTRES_MARQUES:
                 ctx["marque_contre_heure"] = 1.0
@@ -2916,7 +2948,8 @@ class CoursePlanDemo:
                 if motifs == ["contact_vu"]:
                     self.etat.noter("renfort_contact")
                 if RENFORT_APRES_PERTES is None:
-                    self._noter_un_ecarte(retenu, pertes, motifs)
+                    self._noter_un_ecarte(retenu, pertes, motifs,
+                                          self.etat.strict_ecartes)
                 log.info("%s %s non joué : %d pertes d'affilée, et il est "
                          "marqué %s.", signal.pair, signal.direction.name,
                          pertes, ", ".join(motifs))
@@ -2928,9 +2961,28 @@ class CoursePlanDemo:
             gardes.append(retenu)
         return gardes
 
-    def _noter_un_ecarte(self, candidat, pertes: int, motifs) -> None:
-        """Garde un signal que le mode strict n'a pas joué, pour savoir ce
-        qu'il aurait donné. Un par paire et par échéance : une zone qui reste
+    def _lire_le_marche(self, retenus: list) -> list:
+        """Refuse les signaux que la majorité des signes contredit
+        (`LECTURE_SIGNES_MIN`), avant toute perte comme après. Passe APRÈS le
+        mode strict, qui écarte déjà ceux-là : il ne change rien pour lui."""
+        gardes = []
+        for retenu in retenus:
+            signal, ctx = retenu[0], retenu[1]
+            signes = signes_contraires(ctx)
+            if len(signes) < LECTURE_SIGNES_MIN:
+                gardes.append(retenu)
+                continue
+            self.etat.noter("lecture")
+            self._noter_un_ecarte(retenu, self._pertes_vues, signes,
+                                  self.etat.lecture_ecartes)
+            log.info("%s %s non joué, le marché va contre lui : %s.",
+                     signal.pair, signal.direction.name, " ; ".join(signes))
+        return gardes
+
+    def _noter_un_ecarte(self, candidat, pertes: int, motifs,
+                         ecartes: list[SignalEcarte]) -> None:
+        """Garde dans `ecartes` un signal non joué, pour savoir ce qu'il
+        aurait donné. Un par paire et par échéance : une zone qui reste
         touchée signale à chaque minute, la course n'en aurait joué qu'un."""
         signal = candidat[0]
         bougies = candidat[3] if len(candidat) > 3 else None
@@ -2938,7 +2990,6 @@ class CoursePlanDemo:
             return
         derniere = bougies[-1]
         entree_ts = derniere.ts_sec + 60
-        ecartes = self.etat.strict_ecartes
         if any(r.paire == signal.pair and r.echeance > entree_ts
                for r in ecartes):
             return
@@ -2953,7 +3004,7 @@ class CoursePlanDemo:
         clôture de la minute qui finit à l'échéance contre celle de la bougie
         de signal. Aucun ordre, et rien d'autre ne change."""
         maintenant = int(time.time())
-        for r in self.etat.strict_ecartes:
+        for r in (*self.etat.strict_ecartes, *self.etat.lecture_ecartes):
             if r.issue or maintenant < r.echeance + 60:
                 continue
             sortie = None
@@ -3995,6 +4046,11 @@ def texte_du_contexte(ctx: dict, signal) -> str:
         if cle in ctx:
             morceaux.append(f"{libelle} {ctx[cle]:+.1f}")
     lignes = ["\n📏 " + " · ".join(morceaux) if morceaux else ""]
+    if "tendance_contraire" in ctx:
+        signes = signes_contraires(ctx)
+        lignes.append("\n🧠 " + (f"{len(signes)} signe(s) contraire(s) sur 5 : "
+                                 + ", ".join(signes) if signes else
+                                 "aucun signe contraire sur 5"))
     # L'entrée elle-même : à quelle distance de la zone, après quel rebond,
     # dans quel momentum (demandé le 08/10 : entrée tardive, zone qui
     # fatigue, « seulement 4 bougies vertes sur 15 »).
@@ -4103,6 +4159,8 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
                f"{a.get('a_blanc_perdu', 0)} perdu(s))"
                if a.get("pause_pertes") or a.get("a_blanc") else "")
             + _texte_du_tri(a)
+            + (f" ; lecture du marché : {a['lecture']} signal(aux) refusé(s)"
+               if a.get("lecture") else "")
             + f" ; {a.get('retenus', 0)} "
             f"retenu(s), {a.get('independance', 0)} pas reporté(s) "
             f"(indépendance), {a.get('ordres', 0)} ordre(s).")
@@ -4231,6 +4289,8 @@ def sauver_etat(conn, campagne: str, etat: Etat, jour_utc_courant: int) -> None:
                          "depuis": etat.strict_depuis_ts,
                          "ecartes": [r.en_liste()
                                      for r in etat.strict_ecartes]},
+                     "_lecture": {"ecartes": [r.en_liste() for r
+                                              in etat.lecture_ecartes]},
                      "_apprentissage": (etat.apprentissage.to_dict()
                                         if etat.apprentissage else None)}),
          etat.demarre_ts),
@@ -4296,6 +4356,7 @@ def charger_etat(conn, campagne: str, plan: PlanCapital) -> tuple[Etat, int] | N
     etat.strict_palier = int(mode_strict.get("palier") or 0)
     etat.strict_depuis_ts = int(mode_strict.get("depuis") or 0)
     etat.strict_ecartes = relire_les_ecartes(mode_strict)
+    etat.lecture_ecartes = relire_les_ecartes(sauve.get("_lecture"))
     if sauve.get("_apprentissage"):
         try:
             etat.apprentissage = Apprentissage.from_dict(sauve["_apprentissage"])
@@ -4899,6 +4960,10 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
             + (f" — EN VIGUEUR ({course._pertes_vues} pertes d'affilée)"
                if course._renfort_actif else "")
             + " (/strict l'analyse)")
+    lignes.append(
+        f"🧠 Lecture du marché, à tout moment : pas d'ordre dès "
+        f"{LECTURE_SIGNES_MIN} signes contraires sur 5 — "
+        + compte_des_ecartes(course.etat.lecture_ecartes))
     if course.recalage is not None:
         lignes.append(course.recalage.ligne())
     return "\n".join(lignes)

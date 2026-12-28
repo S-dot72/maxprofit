@@ -550,3 +550,6 @@ def test_le_marche_coince_est_note_sur_l_ordre_sans_l_ecarter(course,
     retenu = course._evaluer_une_bougie("EURUSD_otc", zigzag)
     assert retenu is not None, "noté, pas écarté"
     assert retenu[1]["marche_coince"] == 1.0
+    # La lecture du marché est mesurée sur chaque signal.
+    assert retenu[1]["tendance_contraire"] == 0.0
+    assert retenu[1]["niveau_casse_rejete"] == 0.0

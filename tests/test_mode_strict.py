@@ -673,3 +673,107 @@ def test_la_commande_strict_repond():
     bot._strict = analyse
     _traiter(bot, _message("/strict"))
     assert client.envoyes[-1][1] == "🛡 l'analyse"
+
+
+# --- la lecture du marché, hors du mode strict ------------------------------
+
+#: 27/12, l'image USDCAD : support à 70 (minute 30), sommet à 90, support cassé
+#: jusqu'à 60, retesté à 69, rejeté par une englobante, puis la chute reprend.
+CHUTE = ([100 - i for i in range(31)] + [70 + 2 * i for i in range(1, 11)]
+         + [90 - 2 * i for i in range(1, 16)]
+         + [60 + 1.8 * i for i in range(1, 6)] + [64]
+         + [64 - 1.5 * i for i in range(1, 15)])
+QUATRE = {"tendance_contraire": 1.0, "niveau_casse_rejete": 1.0,
+          "elan_30m": -4.0, "mouvement_heure": -4.0}
+
+
+def _corps(points, call=True):
+    """Bougies à corps (chaque ouverture est la clôture d'avant), mèche d'un
+    point du côté où elle va ; une heure ronde tombe à la 46e minute. En miroir pour une vente."""
+    s, debut = 1 if call else -1, T0 // 3600 * 3600 - 46 * 60
+    prix = [1.1 + s * 1e-4 * x for x in points]
+    return [Candle(pair="EURUSD_otc", tf_sec=60, ts_sec=debut + 60 * i,
+                   open=o, high=max(o, c) + (1e-4 if c > o else 5e-5),
+                   low=min(o, c) - (1e-4 if c < o else 5e-5),
+                   close=c, tick_count=9, complete=True)
+            for i, (o, c) in enumerate(zip([prix[0], *prix], prix))]
+
+
+@pytest.mark.parametrize("call", [True, False])
+def test_la_lecture_voit_le_support_casse_reteste_et_rejete(call):
+    from maxprofit.apprentissage.contexte import contexte, lecture_du_marche
+    chute = _corps(CHUTE, call)
+    assert lecture_du_marche(chute, call) == (True, True)
+    assert lecture_du_marche(chute, not call) == (False, False), \
+        "suivre la chute : rien contre"
+    ctx = {**contexte(chute, call), "tendance_contraire": 1.0,
+           "niveau_casse_rejete": 1.0}
+    assert len(P.signes_contraires(ctx)) == 5
+    # Au retest, le prix repasse au-dessus du support : il tient.
+    repris = CHUTE[:56] + [60 + 3 * i for i in range(1, 8)] + CHUTE[-13:]
+    assert lecture_du_marche(_corps(repris, call), call)[1] is False
+    # Même nouveau creux, mais le dernier sommet dépasse le précédent (78) :
+    # pas de tendance contraire. En dessous : tendance contraire.
+    for pas, contre in ((4, False), (2, True)):
+        sommet = 54 + 9 * pas
+        points = ([80 - i for i in range(21)] + [60 + 3 * i for i in range(1, 7)]
+                  + [78 - 3 * i for i in range(1, 9)]
+                  + [54 + pas * i for i in range(1, 10)]
+                  + [sommet - 3 * i for i in range(1, 16)])
+        assert lecture_du_marche(_corps(points, call), call)[0] is contre
+    assert lecture_du_marche(chute[:8], call) == (False, False)
+
+
+def test_sans_aucune_perte_la_lecture_refuse_a_trois_signes(fabriquer):
+    """27/12 : « même si le mode strict n'est pas actif, ça ne veut pas dire
+    qu'on doit prendre n'importe quel trade »."""
+    c, _ = fabriquer()
+    trois = {k: v for k, v in QUATRE.items() if k != "mouvement_heure"}
+    deux = {k: v for k, v in trois.items() if k != "elan_30m"}
+    joue = _retenu("B", **deux)
+    assert c._lire_le_marche([_retenu("A", **trois), joue]) == [joue]
+    [note] = c.etat.lecture_ecartes
+    assert note.paire == "A" and note.pertes == 0
+    assert note.motifs == ("tendance contraire",
+                           "niveau cassé puis rejeté",
+                           "élan 30 min contraire")
+    assert c.etat.strict_ecartes == [], "/strict n'analyse que le sien"
+    assert "lecture du marché : 1 signal(aux) refusé(s)" in \
+        P.texte_activite(c.etat.activite_depuis(1), 1)
+    assert "dès 3 signes contraires sur 5 — 1 signal(aux) écarté(s)" in \
+        P.texte_du_plan(c)
+    assert "🧠 2 signe(s) contraire(s) sur 5 : tendance contraire" in \
+        P.texte_du_contexte(joue[1], joue[0])
+
+
+def test_la_lecture_ne_change_rien_au_mode_strict():
+    """Trois signes sur 5 en comptent au moins un que le mode strict évite."""
+    signes = [("tendance_contraire", 1.0), ("niveau_casse_rejete", 1.0),
+              ("cassure_m1", 1.0), ("elan_30m", -4.0),
+              ("mouvement_heure", -4.0)]
+    for trois in itertools.combinations(signes, 3):
+        ctx = {**LIBRE, **dict(trois)}
+        if "mouvement_heure" in dict(trois):
+            ctx["marque_contre_heure"] = 1.0
+        assert len(P.signes_contraires(ctx)) == 3
+        assert P.motifs_du_mode_strict(ctx, 2)
+        assert P.motifs_du_mode_strict(ctx, 1) == [], "toujours 2 pertes"
+
+
+def test_les_refus_de_la_lecture_sont_juges_et_survivent(fabriquer, tmp_path,
+                                                         monkeypatch):
+    from maxprofit.live.plan_demo import charger_etat, sauver_etat
+    from maxprofit.store.db import open_read_write
+    c, _ = fabriquer(campagne="lecture")
+    c._lire_le_marche([_retenu("EURUSD_otc", **QUATRE)])
+    [note] = c.etat.lecture_ecartes
+    c.paires_collectees = ("EURUSD_otc",)
+    monkeypatch.setattr(c, "bougies_collectees", lambda p, n: [
+        _bougie(p, note.echeance - 60, close=1.05)])
+    c._juger_les_signaux_ecartes()
+    assert note.issue == "loose", "un achat, et le prix a baissé"
+    base = open_read_write(tmp_path / "etat.db")
+    sauver_etat(base, "lecture", c.etat, 0)
+    etat, _ = charger_etat(base, "lecture", c.etat.plan)
+    base.close()
+    assert etat.lecture_ecartes == [note] and etat.strict_ecartes == []

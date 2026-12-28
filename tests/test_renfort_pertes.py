@@ -100,6 +100,8 @@ def test_la_recherche_choisit_le_signal_que_le_renfort_garde(tmp_path,
     lecteur = LecteurAvecBougies(fin_ts=1_790_000_040)   # minute pleine
     monkeypatch.setattr(plan_demo.time, "time", lambda: lecteur.fin + 70)
 
+    marques = {"A_otc": {"marque_contre_heure": 1.0}, "B_otc": {}}
+
     def course_sur(resultats):
         journal = JournalExecution(tmp_path / f"e{len(resultats)}.db",
                                    campagne="r")
@@ -110,8 +112,6 @@ def test_la_recherche_choisit_le_signal_que_le_renfort_garde(tmp_path,
         c._paire_perdante = lambda paire: False
         c.priorite = lambda paire: 1.0 if paire == "A_otc" else 0.5
         c.journal.derniers_resultats = lambda n=10: resultats[:n]
-        marques = {"A_otc": {"marque_contre_heure": 1.0}, "B_otc": {}}
-
         def evaluer(paire, bougies):
             s = Signal(pair=paire, direction=Direction.CALL,
                        decided_at_ms=T0_MS, expiry_sec=900, reason="t")
@@ -123,6 +123,13 @@ def test_la_recherche_choisit_le_signal_que_le_renfort_garde(tmp_path,
     c = course_sur([(1, "win")])
     assert c.chercher_un_signal().pair == "A_otc", "la priorité décide"
     assert "renfort" not in c._contexte_du_signal
+    # 27/12 : sans aucune perte, la lecture du marché refuse déjà A.
+    c = course_sur([(1, "win")] * 3)
+    marques["A_otc"] = {"tendance_contraire": 1.0, "cassure_m1": 1.0,
+                        "elan_30m": -4.0}
+    assert c.chercher_un_signal().pair == "B_otc"
+    assert [r.paire for r in c.etat.lecture_ecartes] == ["A_otc"]
+    marques["A_otc"] = {"marque_contre_heure": 1.0}
     c = course_sur(DEUX_PERTES)
     assert c.chercher_un_signal().pair == "B_otc"
     assert c._contexte_du_signal.get("renfort") == 1.0
