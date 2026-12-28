@@ -70,7 +70,8 @@ from maxprofit.apprentissage.contexte import contexte as contexte_du_signal
 from maxprofit.apprentissage.lecons import Apprentissage, autopsie
 from maxprofit.apprentissage.suspects import CONTACT_VISIBLE_MIN
 from maxprofit.live.mode_strict import (
-    SignalEcarte, compte_des_ecartes, duree, texte_de_l_analyse)
+    PERTES_OU_PLUS, SignalEcarte, compte_des_ecartes, duree,
+    texte_de_l_analyse)
 from maxprofit.live.mode_strict import relire as relire_les_ecartes
 from maxprofit.live.series import contextes_relus
 from maxprofit.core.errors import BotError
@@ -381,20 +382,16 @@ def mode_strict_actif(maintenant: float | None = None) -> bool:
 #:   et l'élan des 30 dernières minutes sous `MODE_STRICT_ELAN_30M` (contre le
 #:   trade ; 44 % sur 209 signaux rejoués du 20 au 24/12, le seul tiers de
 #:   mouvement prouvé perdant).
-#: - Dès `MODE_STRICT_CONTACTS_APRES_PERTES` (3) : aussi toute zone déjà
-#:   touchée dans les `CONTACT_VISIBLE_MIN` dernières minutes, celles de
-#:   l'image envoyée avec l'ordre.
-#:
-#: ⚠ CORRIGÉ LE 27/12, images à l'appui : « Le bot dit éliminer les contacts
-#: multiples en mode strict 2 mais prend encore ce genre de trade ». Le palier
-#: lisait `entrees_deja_offertes`, le compteur de la stratégie : il ignore le
-#: creux qui a créé la zone et les douze minutes suivantes. AUDCHF (pas 5, le
-#: 27/12) partait donc « au 1er contact » alors que c'était le 3e. Les contacts
-#: se comptent maintenant comme sur le graphique (`apprentissage.contacts`).
+#: - Le 2e palier (3 pertes : aucune zone touchée dans les 90 dernières
+#:   minutes) est RETIRÉ le 28/12 : « il nous faut des trucs qui gagnent, pas
+#:   qui bloquent presque tous les signaux ». Avec l'englobante, il laissait
+#:   passer 2 signaux en 85 jours de rejeu ; sans lui, 408 à 58,1 %, ou 117 à
+#:   63,2 % avec les deux marques perdantes du moment. Une zone touchée depuis
+#:   moins de 15 minutes ne perd pas plus : 54,4 % (2 249).
 #:
 #: ⚠ Choisis APRÈS avoir vu ces chiffres, « du hasard ou pas » : c'est une
-#: décision de l'utilisateur, pas un résultat prouvé. /strict analyse chaque
-#: palier (`palier_strict`) et les signaux qu'il écarte.
+#: décision de l'utilisateur, pas un résultat prouvé. /strict analyse les
+#: ordres pris sous lui (`palier_strict`) et les signaux qu'il écarte.
 MODE_STRICT_HEURE: tuple[str, ...] = ("heure_evitee", "contre_heure")
 MODE_STRICT_ELAN_30M = -3.31
 #: Ajouté au 1er palier le 27/12 (« Fais ce qu'il faut ») : la cassure M1,
@@ -403,7 +400,6 @@ MODE_STRICT_ELAN_30M = -3.31
 #: échantillon : 47,7 % contre 53,7 % (20-27/12) ; après 2 pertes, sur nos
 #: ordres, 46,2 % contre 56,0 %. Écarte environ un signal sur deux.
 MODE_STRICT_CASSURE_M1 = "cassure_m1"
-MODE_STRICT_CONTACTS_APRES_PERTES = 3
 #: Les signaux écartés gardés avec l'état de la course, pour /strict.
 STRICT_ECARTES_MAX = 400
 #: Au-delà, un signal écarté sans bougie d'échéance ne sera jamais jugé.
@@ -441,12 +437,6 @@ def motifs_du_mode_strict(ctx, pertes: int,
         motifs.append("elan_30m")
     if ctx.get(MODE_STRICT_CASSURE_M1) == 1.0:
         motifs.append(MODE_STRICT_CASSURE_M1)
-    precedent = ctx.get("contact_precedent_min")
-    if pertes >= MODE_STRICT_CONTACTS_APRES_PERTES and (
-            # Rang 1 : le prix n'a pas quitté la zone depuis qu'elle existe.
-            ctx.get("contact_rang") == 1
-            or (precedent is not None and precedent <= CONTACT_VISIBLE_MIN)):
-        motifs.append("contact_vu")
     return motifs
 
 
@@ -474,13 +464,8 @@ def signes_contraires(ctx) -> list[str]:
          ctx.get("mouvement_heure", 0.0) < -SEUIL_CONTRE_HEURE)) if vrai]
 
 
-#: Ce que le 2e palier ajoute, en clair.
-ZONE_DEJA_TOUCHEE = (f"toute zone déjà touchée dans les {CONTACT_VISIBLE_MIN} "
-                     f"dernières minutes")
-
-
 def texte_de_ce_que_le_mode_strict_evite(marques: tuple[str, ...]) -> str:
-    """Ce qu'il évite dès le premier palier, en clair."""
+    """Ce qu'il évite, en clair."""
     noms = dict(MARQUES)
     return ", ".join(
         [noms.get(m, m) for m in dict.fromkeys((*MODE_STRICT_HEURE, *marques))]
@@ -489,18 +474,15 @@ def texte_de_ce_que_le_mode_strict_evite(marques: tuple[str, ...]) -> str:
 
 
 def ordres_que_le_mode_strict_laisse(contextes, marques: tuple[str, ...]
-                                     ) -> tuple[int, int, int]:
-    """Ce que les paliers coûtent, lu sur nos ordres : (ordres pris hors du
-    tri, combien seraient partis après 2 pertes, après 3). `contextes` : ceux
-    des ordres, contacts relus (`live.series`) ; sans contacts mesurés, un
-    ordre ne dit rien du 2e palier."""
+                                     ) -> tuple[int, int]:
+    """Ce que le tri coûte, lu sur nos ordres : (ordres pris hors de lui,
+    combien il en aurait laissé partir)."""
     libres = [c for c in contextes
               if c.get(REGIME_DES_MARQUES["contre_heure"])
-              and not c.get("renfort") and "contact_rang" in c]
-    passent = [sum(not motifs_du_mode_strict(c, n, marques) for c in libres)
-               for n in (MODE_STRICT_APRES_PERTES,
-                         MODE_STRICT_CONTACTS_APRES_PERTES)]
-    return len(libres), passent[0], passent[1]
+              and not c.get("renfort")]
+    return len(libres), sum(
+        not motifs_du_mode_strict(c, MODE_STRICT_APRES_PERTES, marques)
+        for c in libres)
 
 
 #: Un signal à blanc sans bougie d'échéance au-delà de ce délai est abandonné
@@ -1167,9 +1149,7 @@ def mode_confirmation_m1() -> str:
 #: englobante en mode strict ») : à « 0 », le réglage de Render, elle était
 #: annoncée et ne jouait jamais.
 #: ⚠ LE TRI DU MODE STRICT S'Y AJOUTE. Du 20 au 26/12, au payout maximum :
-#: 21 englobantes, dont 11 passent le tri après 2 pertes (niveaux évidents non
-#: comptés) et UNE après 3 — les vingt autres suivent un contact de moins de
-#: 90 minutes, que le 2e palier refuse.
+#: 21 englobantes, dont 11 passent le tri (niveaux évidents non comptés).
 STRICT_ENGLOBANTE_BOUGIES = 3
 #: Les réglages de `CONFIRMATION_M1` qui décident sur la bougie du signal.
 SANS_ATTENTE = ("0", "meme")
@@ -2930,8 +2910,8 @@ class CoursePlanDemo:
     def _renforcer_apres_pertes(self, retenus: list) -> list:
         """Après assez de pertes d'affilée (renfort, ou mode strict dès le
         24/12), ne garde que les signaux que le tri laisse partir, et
-        étiquette `renfort` ceux qu'elle garde. Le mode strict se durcit par
-        paliers avec les pertes : le palier est dans `palier_strict`."""
+        étiquette `renfort` ceux qu'elle garde ; en mode strict,
+        `palier_strict` dit après combien de pertes."""
         seuil = self._seuil_renfort()
         if seuil is None or not retenus:
             return retenus
@@ -2945,8 +2925,6 @@ class CoursePlanDemo:
             motifs = self._motifs_du_tri(ctx, pertes)
             if motifs:
                 self.etat.noter("renfort")
-                if motifs == ["contact_vu"]:
-                    self.etat.noter("renfort_contact")
                 if RENFORT_APRES_PERTES is None:
                     self._noter_un_ecarte(retenu, pertes, motifs,
                                           self.etat.strict_ecartes)
@@ -2956,8 +2934,7 @@ class CoursePlanDemo:
                 continue
             ctx["renfort"] = 1.0
             if RENFORT_APRES_PERTES is None:
-                ctx["palier_strict"] = float(
-                    min(pertes, MODE_STRICT_CONTACTS_APRES_PERTES))
+                ctx["palier_strict"] = float(min(pertes, PERTES_OU_PLUS))
             gardes.append(retenu)
         return gardes
 
@@ -3021,33 +2998,24 @@ class CoursePlanDemo:
                 r.issue = "inconnu"
 
     def _annoncer_le_mode_strict(self) -> None:
-        """Dit UNE fois que le mode strict commence, qu'il se durcit, qu'il
-        finit (25/12 : « après deux pertes avertis qu'on est passé en mode
-        strict »)."""
+        """Dit UNE fois que le mode strict commence, puis qu'il finit (25/12 :
+        « après deux pertes avertis qu'on est passé en mode strict »)."""
         if RENFORT_APRES_PERTES is not None or not self._pertes_lues:
             return
         e, n, seuil = self.etat, self._pertes_vues, self._seuil_renfort()
-        palier = (0 if seuil is None or n < seuil
-                  else min(n, MODE_STRICT_CONTACTS_APRES_PERTES))
+        palier = 0 if seuil is None or n < seuil else seuil
         avant, e.strict_palier = e.strict_palier, palier
         if palier == avant:
             return
         maintenant = int(time.time())
-        if palier > avant:
-            if not avant:
-                e.strict_depuis_ts = maintenant
-            contacts = palier >= MODE_STRICT_CONTACTS_APRES_PERTES
+        if palier and not avant:
+            e.strict_depuis_ts = maintenant
             self._prevenir(
-                f"🛡 <b>Mode strict{', 2e palier' if contacts else ''}</b> : "
-                f"{n} pertes d'affilée. Le prochain ordre évite "
+                f"🛡 <b>Mode strict</b> : {n} pertes d'affilée. Le prochain "
+                f"ordre évite "
                 + texte_de_ce_que_le_mode_strict_evite(
                     self.marques_du_mode_strict())
-                + (f", et {ZONE_DEJA_TOUCHEE} : le contact précédent se voit "
-                   f"sur l'image. L'attente peut durer plusieurs jours."
-                   if contacts else
-                   f". Après {MODE_STRICT_CONTACTS_APRES_PERTES} pertes, il "
-                   f"évitera aussi {ZONE_DEJA_TOUCHEE}.")
-                + " Il finit au prochain gain."
+                + ". Il finit au prochain gain."
                 + (f" {ENTREE_DU_MODE_STRICT}" if self.englobante_en_strict
                    else "")
                 + self._pas_en_attente(" La session en cours garde son pas "
@@ -3170,9 +3138,6 @@ class CoursePlanDemo:
         return (f"  🛡 mode strict après {self._pertes_vues} pertes "
                 f"d'affilée : le prochain ordre évite "
                 + texte_de_ce_que_le_mode_strict_evite(marques)
-                + (f", et {ZONE_DEJA_TOUCHEE}"
-                   if self._pertes_vues >= MODE_STRICT_CONTACTS_APRES_PERTES
-                   else "")
                 + (f". {ENTREE_DU_MODE_STRICT} En attente d'elle : "
                    f"{len(self._en_attente)} signal(aux)"
                    if self.englobante_en_strict else ""))
@@ -4182,10 +4147,7 @@ def _texte_du_tri(a: dict[str, int]) -> str:
     if a.get("strict_cassure"):
         morceaux.append(f"{a['strict_cassure']} écarté(s) en cassure M1")
     if a.get("renfort"):
-        morceaux.append(
-            f"{a['renfort']} signal(aux) non joué(s)"
-            + (f", dont {a['renfort_contact']} pour la seule zone déjà "
-               f"touchée" if a.get("renfort_contact") else ""))
+        morceaux.append(f"{a['renfort']} signal(aux) non joué(s)")
     return " ; mode strict : " + ", ".join(morceaux) if morceaux else ""
 
 
@@ -4953,8 +4915,6 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
             f"🛡 Mode strict après {MODE_STRICT_APRES_PERTES} pertes "
             f"d'affilée : évite "
             + texte_de_ce_que_le_mode_strict_evite(marques)
-            + f" ; après {MODE_STRICT_CONTACTS_APRES_PERTES} : aussi "
-            f"{ZONE_DEJA_TOUCHEE}"
             + (". Il n'entre que sur une englobante M1"
                if course.englobante_en_strict else "")
             + (f" — EN VIGUEUR ({course._pertes_vues} pertes d'affilée)"
@@ -5017,9 +4977,6 @@ def strict(course, ouvrir=None) -> str:
         ordres = [e for liste in campagnes for e in liste
                   if e.accepte and e.resultat in ("win", "loose")
                   and _contexte_de(e).get("marquage")]
-        contextes = contextes_relus(
-            ordres, lambda p, a, b: MarketReader(conn).candles(p, 60, a, b),
-            course._contacts_relus)
         # Ceux des campagnes d'avant une relance, dans leur état sauvé ; ceux
         # de la campagne en cours, en mémoire (l'état sauvé a dix minutes).
         ecartes = []
@@ -5051,15 +5008,15 @@ def strict(course, ouvrir=None) -> str:
     return texte_de_l_analyse(
         campagnes, ecartes, maintenant=maintenant,
         depuis=MODE_STRICT_DEPUIS_UTC, seuil=MODE_STRICT_APRES_PERTES,
-        palier_contacts=MODE_STRICT_CONTACTS_APRES_PERTES, etat=etat,
-        evite=texte_de_ce_que_le_mode_strict_evite(marques),
-        evite_ensuite=ZONE_DEJA_TOUCHEE,
+        etat=etat, evite=texte_de_ce_que_le_mode_strict_evite(marques),
         entree=ENTREE_DU_MODE_STRICT if course.englobante_en_strict else "",
-        laisse=ordres_que_le_mode_strict_laisse(contextes, marques),
+        laisse=ordres_que_le_mode_strict_laisse(
+            map(_contexte_de, ordres), marques),
         libelles={**dict(MARQUES), "elan_30m": "Élan 30 min contre le trade",
                   "cassure_m1": "Cassure M1 (creux d'une minute cassé, "
                                 "clôture au-delà)",
-                  "contact_vu": "Zone déjà touchée (90 min)",
+                  "contact_vu": "Zone déjà touchée (90 min, règle retirée "
+                                "le 28/12)",
                   "contact": "Ancien compteur de contacts (avant le 27/12)"})
 
 

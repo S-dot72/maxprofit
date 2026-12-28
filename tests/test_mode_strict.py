@@ -174,27 +174,13 @@ def test_l_elan_au_seuil_ou_avec_le_trade_passe():
     assert P.motifs_du_mode_strict(sans, 2) == [], "pas mesuré : il passe"
 
 
-def test_une_zone_deja_touchee_n_est_evitee_qu_apres_trois_pertes():
-    """27/12 : AUDCHF, pas 5, 3e contact six minutes après le précédent,
-    partait comme un « 1er contact »."""
-    for minutes in (6.0, 40.0, 90.0):
-        ctx = {**LIBRE, "contact_precedent_min": minutes,
-               "entrees_deja_offertes": 0.0}
-        assert P.motifs_du_mode_strict(ctx, 2) == []
-        assert P.motifs_du_mode_strict(ctx, 3) == ["contact_vu"]
-        assert P.motifs_du_mode_strict(ctx, 7) == ["contact_vu"]
-    assert P.motifs_du_mode_strict(LIBRE, 3) == [], "hors de l'image : il part"
-    # Le compteur de la stratégie ne décide plus de rien ici.
-    assert P.motifs_du_mode_strict(
-        {**LIBRE, "entrees_deja_offertes": 2.0}, 3) == []
-    # Rang 1 : le prix n'a jamais quitté la zone, il la touche depuis.
-    sans = {k: v for k, v in LIBRE.items() if k != "contact_precedent_min"}
-    assert P.motifs_du_mode_strict({**sans, "contact_rang": 1.0}, 3) == [
-        "contact_vu"]
-    assert P.motifs_du_mode_strict({**sans, "contact_rang": 1.0}, 2) == []
-    # Aucun contact mesuré : on ne retient pas un ordre sur une absence.
-    del sans["contact_rang"]
-    assert P.motifs_du_mode_strict(sans, 3) == []
+def test_une_zone_deja_touchee_part_quel_que_soit_le_nombre_de_pertes():
+    """28/12 : la règle des 90 minutes ne laissait passer que 2 signaux en 85
+    jours, sans mieux gagner."""
+    for pertes in (2, 3, 7):
+        for contact in ({"contact_precedent_min": 6.0}, {"contact_rang": 1.0},
+                        {"entrees_deja_offertes": 2.0}):
+            assert P.motifs_du_mode_strict({**LIBRE, **contact}, pertes) == []
 
 
 def test_les_marques_qui_perdent_le_plus_restent_evitees():
@@ -205,10 +191,9 @@ def test_les_marques_qui_perdent_le_plus_restent_evitees():
         "contre_heure", "niveau_evident"], "une raison ne compte qu'une fois"
 
 
-def test_la_course_se_durcit_avec_les_pertes(fabriquer):
+def test_la_course_trie_pareil_des_deux_pertes(fabriquer):
     c, _ = fabriquer()
-    signaux = lambda: [_retenu("EURUSD_otc", marque_contre_heure=1.0,
-                               contact_precedent_min=6.0),
+    signaux = lambda: [_retenu("EURUSD_otc", marque_contre_heure=1.0),
                        _retenu("AUDCAD_otc", contact_precedent_min=6.0),
                        _retenu("USDCHF_otc")]
     paires = lambda gardes: [g[0].pair for g in gardes]
@@ -219,18 +204,15 @@ def test_la_course_se_durcit_avec_les_pertes(fabriquer):
     assert paires(gardes) == ["AUDCAD_otc", "USDCHF_otc"]
     assert {g[1]["palier_strict"] for g in gardes} == {2.0}
     assert "mode strict après 2 pertes d'affilée" in c._ligne_renfort()
-    assert "déjà touchée" not in c._ligne_renfort()
     _pertes(c, 5)
     gardes = c._renforcer_apres_pertes(signaux())
-    assert paires(gardes) == ["USDCHF_otc"]
+    assert paires(gardes) == ["AUDCAD_otc", "USDCHF_otc"]
     assert gardes[0][1]["palier_strict"] == 3.0, "3 pertes ou plus"
     assert "après 5 pertes d'affilée" in c._ligne_renfort()
-    assert ("et toute zone déjà touchée dans les 90 dernières minutes"
-            in c._ligne_renfort())
     activite = c.etat.activite_depuis(10 ** 6)
-    assert activite["renfort"] == 3 and activite["renfort_contact"] == 1
-    assert ("mode strict : 3 signal(aux) non joué(s), dont 1 pour la seule "
-            "zone déjà touchée") in P.texte_activite(activite, 12)
+    assert activite["renfort"] == 2
+    assert "mode strict : 2 signal(aux) non joué(s)" in P.texte_activite(
+        activite, 12)
 
 
 def test_une_base_muette_ne_leve_pas_le_mode_strict(fabriquer):
@@ -258,7 +240,7 @@ def test_une_base_muette_ne_leve_pas_le_mode_strict(fabriquer):
 
 # --- les annonces -----------------------------------------------------------
 
-def test_le_mode_strict_s_annonce_se_durcit_et_finit(fabriquer):
+def test_le_mode_strict_s_annonce_et_finit(fabriquer):
     c, messages = fabriquer(["loose", "loose", "loose", "loose", "win",
                              "win"])
     annonces = lambda: [m for m in messages if "ode strict" in m]
@@ -269,17 +251,10 @@ def test_le_mode_strict_s_annonce_se_durcit_et_finit(fabriquer):
     assert annonces()[0].startswith(
         "🛡 <b>Mode strict</b> : 2 pertes d'affilée. Le prochain ordre évite "
         "02 h UTC, Contre l'heure en cours, élan 30 min contre le trade "
-        "(sous -3.31), cassure M1. Après 3 pertes, il évitera aussi toute "
-        "zone déjà touchée dans les 90 dernières minutes. Il finit au prochain gain.")
+        "(sous -3.31), cassure M1. Il finit au prochain gain.")
     assert "/strict" in annonces()[0]
-    c.tour()
-    assert len(annonces()) == 2
-    assert annonces()[1].startswith(
-        "🛡 <b>Mode strict, 2e palier</b> : 3 pertes d'affilée.")
-    assert ("et toute zone déjà touchée dans les 90 dernières minutes : le "
-            "contact précédent se voit sur l'image.") in annonces()[1]
-    c.tour()
-    assert len(annonces()) == 2, "la 4e perte ne change pas de palier"
+    c.tour(), c.tour()
+    assert len(annonces()) == 1, "les pertes suivantes ne changent rien"
     debut = c.etat.strict_depuis_ts
     c.etat.strict_ecartes = [
         SignalEcarte(debut + 60, "A", True, 1.0, debut + 960, ("contact",), 3,
@@ -287,14 +262,14 @@ def test_le_mode_strict_s_annonce_se_durcit_et_finit(fabriquer):
     c.etat.strict_ecartes.insert(0, SignalEcarte(
         debut - 60, "B", True, 1.0, debut, ("contact",), 3, "win"))
     c.tour()
-    assert len(annonces()) == 3
-    assert annonces()[2].startswith("✅ <b>Fin du mode strict</b> : un gain "
+    assert len(annonces()) == 2
+    assert annonces()[1].startswith("✅ <b>Fin du mode strict</b> : un gain "
                                     "après 0 min. 4 signal(aux) écarté(s) : "
                                     "2 auraient perdu, 1 auraient gagné, 1 "
                                     "pas encore jugé(s).")
     assert c.etat.strict_palier == 0
     c.tour()
-    assert len(annonces()) == 3
+    assert len(annonces()) == 2
 
 
 def test_il_s_annonce_aussi_sans_ordre_joue(fabriquer):
@@ -379,20 +354,20 @@ def test_un_signal_ecarte_est_note_une_fois_par_paire_et_par_echeance(
         fabriquer):
     c, _ = fabriquer()
     _pertes(c, 3)
-    contact = {"contact_precedent_min": 6.0}
-    c._renforcer_apres_pertes([_retenu("A", T0, **contact),
+    cassure = {"cassure_m1": 1.0}
+    c._renforcer_apres_pertes([_retenu("A", T0, **cassure),
                                _retenu("B", T0, achat=False,
-                                       marque_contre_heure=1.0, **contact)])
+                                       marque_contre_heure=1.0, **cassure)])
     # La même zone signale encore dix minutes plus tard, puis à l'échéance.
-    c._renforcer_apres_pertes([_retenu("A", T0 + 600, **contact)])
-    c._renforcer_apres_pertes([_retenu("A", T0 + 900, **contact)])
+    c._renforcer_apres_pertes([_retenu("A", T0 + 600, **cassure)])
+    c._renforcer_apres_pertes([_retenu("A", T0 + 900, **cassure)])
     assert [(r.paire, r.ts_sec, r.echeance) for r in c.etat.strict_ecartes] \
         == [("A", T0 + 60, T0 + 960), ("B", T0 + 60, T0 + 960),
             ("A", T0 + 960, T0 + 1860)]
     premier, vente = c.etat.strict_ecartes[:2]
     assert premier.achat and premier.entree == 1.1 and premier.pertes == 3
-    assert premier.motifs == ("contact_vu",)
-    assert not vente.achat and vente.motifs == ("contre_heure", "contact_vu")
+    assert premier.motifs == ("cassure_m1",)
+    assert not vente.achat and vente.motifs == ("contre_heure", "cassure_m1")
     # Ce qui part n'est pas noté.
     c._renforcer_apres_pertes([_retenu("C", T0)])
     assert len(c.etat.strict_ecartes) == 3
@@ -587,12 +562,10 @@ def test_strict_analyse_le_mode_depuis_son_lancement(fabriquer, tmp_path):
     assert "🛡 <b>Mode strict</b> — pas en vigueur (1 perte(s)" in texte
     assert "Après 2 pertes d'affilée, il évite : 02 h UTC, Contre l'heure " \
         "en cours, élan 30 min contre le trade (sous -3.31), cassure "         "M1." in texte
-    assert "Après 3 : aussi toute zone déjà touchée dans les 90 dernières " \
-        "minutes." in texte
     assert ("\nIl n'entre que sur une englobante M1, jusqu'à 3 bougies après "
             "le signal.\nSur vos 8 ordres pris hors de lui, il en aurait "
-            "laissé partir 8 après 2 pertes, 7 après 3, sans compter "
-            "l'attente de l'englobante.\n") in texte
+            "laissé partir 8, sans compter l'attente de l'englobante.\n"
+            ) in texte
     assert "<b>Ses passages</b> depuis le 01/01 : 2" in texte
     assert "1 après 1 perte de plus · 1 coupé(s) par un nouveau plan" in texte
     assert "• Attente du 1er ordre : 15 min d'habitude, 15 min au plus" \
@@ -604,7 +577,7 @@ def test_strict_analyse_le_mode_depuis_son_lancement(fabriquer, tmp_path):
     assert "5 signal(aux) écarté(s) : 3 auraient perdu, 2 auraient gagné" \
         in texte
     assert "• Bilan de ne pas les avoir joués : +1.2 fois la mise" in texte
-    assert ("• Zone déjà touchée (90 min) : 1/3 auraient gagné (33%)\n"
+    assert ("• Zone déjà touchée (90 min, règle retirée le 28/12) : 1/3 auraient gagné (33%)\n"
             "• Élan 30 min contre le trade : 1/2 auraient gagné (50%)\n"
             "• Contre l'heure en cours : 1/1 auraient gagné (100%)") in texte
     assert "Trop tôt pour juger son tri : 5 signaux écartés jugés et 2 " \
@@ -619,19 +592,16 @@ def test_un_tri_trop_serre_est_une_faiblesse_des_le_premier_jour():
     assert "sans fin (MODE_STRICT=0" in dites((3, 0, 100))[0][1]
     assert dites((3, 10, 100)) == [] and dites((3, 0, 19)) == []
     texte = M.texte_de_l_analyse(
-        [[]], [], maintenant=T0, depuis=0, seuil=2, palier_contacts=3,
-        etat="e", evite="v", evite_ensuite="w",
-        laisse=(100, 5, 1), libelles={})
-    assert "partir 5 après 2 pertes, 1 après 3.\n" in texte
+        [[]], [], maintenant=T0, depuis=0, seuil=2, etat="e", evite="v",
+        laisse=(100, 5), libelles={})
+    assert "il en aurait laissé partir 5.\n" in texte
     assert "⚠ après 2 pertes, il ne laisse presque rien partir : 5 de" in texte
-    assert "⚠ après 3 pertes, il ne laisse presque rien partir : 1 de" in texte
 
 
 def test_l_analyse_separe_le_prouve_du_reste():
     texte = lambda r: M.texte_de_l_analyse(
         [_serie("PP" + "GPP" * 20)], r, maintenant=T0, depuis=0, seuil=2,
-        palier_contacts=3, etat="e", evite="v", evite_ensuite="w",
-        laisse=None, libelles={})
+        etat="e", evite="v", laisse=None, libelles={})
     assert "À surveiller (pas encore prouvé) : « contact » écarte" in \
         texte(_ecartes("contact", 12, 8))
     assert "\n⚠ « contact » écarte" in texte(_ecartes("contact", 30, 10))
@@ -651,8 +621,7 @@ def test_strict_dit_quand_il_est_en_vigueur_ou_coupe(fabriquer, tmp_path,
     assert "— EN VIGUEUR depuis 3 h 10, 3 pertes d'affilée" in strict(
         c, ouvrir=ouvrir)
     plan = texte_du_plan(c)
-    assert ("après 3 : aussi toute zone déjà touchée dans les 90 dernières "
-            "minutes. Il n'entre que sur une englobante M1 — EN") in plan
+    assert "cassure M1. Il n'entre que sur une englobante M1 — EN" in plan
     assert "— EN VIGUEUR (3 pertes d'affilée) (/strict l'analyse)" in plan
     monkeypatch.setenv("MODE_STRICT", "0")
     assert "— coupé (MODE_STRICT=0 sur Render)" in strict(c, ouvrir=ouvrir)

@@ -42,7 +42,9 @@ ASSEZ_POUR_JUGER = 20
 ATTENTE_LONGUE_SEC = 3 * 3600
 #: Premiers ordres qu'il faut pour juger s'ils arrêtent la série.
 ASSEZ_DE_PREMIERS_ORDRES = 10
-#: Un palier qui laisse partir moins d'un ordre sur dix est trop serré.
+#: /strict compte ensemble les ordres pris après tant de pertes ou plus.
+PERTES_OU_PLUS = 3
+#: Un tri qui laisse partir moins d'un ordre sur dix est trop serré.
 PASSAGE_MINIMAL = 0.10
 #: Ce que rapporte un gain, en mises, au payout maximum.
 GAIN_PAR_MISE = 0.92
@@ -263,15 +265,14 @@ def faiblesses(passages: Sequence[Declenchement],
 
 def texte_de_l_analyse(campagnes: Sequence[Sequence],
                        ecartes: Sequence[SignalEcarte], *, maintenant: int,
-                       depuis: int, seuil: int, palier_contacts: int,
-                       etat: str, evite: str, evite_ensuite: str,
-                       laisse: tuple[int, int, int] | None,
+                       depuis: int, seuil: int, etat: str, evite: str,
+                       laisse: tuple[int, int] | None,
                        libelles: Mapping[str, str], entree: str = "") -> str:
     """Le message de /strict.
 
     `campagnes` : les ordres de chaque campagne, la plus récente en dernier
     (un nouveau plan remet le compte des pertes à zéro). `laisse` : (ordres
-    pris hors de lui, combien seraient partis au 1er palier, au 2e).
+    pris hors de lui, combien il en aurait laissé partir).
     `entree` : ce que l'ordre attend en plus du tri, en clair.
     """
     passages = [p for k, ordres in enumerate(campagnes)
@@ -283,15 +284,13 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
     juges = [r for r in ecartes if r.issue in ("win", "loose")]
 
     lignes = [f"🛡 <b>Mode strict</b> — {etat}",
-              f"Après {seuil} pertes d'affilée, il évite : {evite}.",
-              f"Après {palier_contacts} : aussi {evite_ensuite}."]
+              f"Après {seuil} pertes d'affilée, il évite : {evite}."]
     if entree:
         lignes.append(entree)
     if laisse and laisse[0]:
         lignes.append(
             f"Sur vos {laisse[0]} ordres pris hors de lui, il en aurait "
-            f"laissé partir {laisse[1]} après {seuil} pertes, {laisse[2]} "
-            f"après {palier_contacts}"
+            f"laissé partir {laisse[1]}"
             + (", sans compter l'attente de l'englobante." if entree
                else "."))
 
@@ -331,7 +330,7 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
             if contexte.get("entree_englobante"):
                 englobantes.append(o)
         lignes += [f"• après {k} pertes"
-                   + (" ou plus" if k >= palier_contacts else "")
+                   + (" ou plus" if k >= PERTES_OU_PLUS else "")
                    + f" : {_gagnes(v)}/{len(v)} gagnés"
                    for k, v in sorted(paliers.items())]
         if englobantes:
@@ -365,8 +364,7 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
     lignes.append("\n<b>Ses faiblesses</b>")
     trouvees = faiblesses(
         passages, ecartes, pris, libelles, maintenant,
-        passage=((seuil, laisse[1], laisse[0]),
-                 (palier_contacts, laisse[2], laisse[0])) if laisse else ())
+        passage=((seuil, laisse[1], laisse[0]),) if laisse else ())
     lignes += [f"⚠ {texte}" for prouve, texte in trouvees if prouve]
     lignes += [f"À surveiller (pas encore prouvé) : {texte}"
                for prouve, texte in trouvees if not prouve]

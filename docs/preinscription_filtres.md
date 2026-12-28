@@ -415,3 +415,21 @@ trop loin n'écrase pas les bougies : son prix s'affiche au bord de l'image.
 
 Rien de tout cela n'est appris ni n'écarte un ordre. Le temps qu'il faut pour
 atteindre la nouvelle résistance se mesure avec `/indices`.
+
+### Avenant du 28/12 : le 2e palier du mode strict est retiré
+
+Demandé par l'utilisateur :
+
+> « Il laisse trop peu de signaux passer »
+> « il nous faut des trucs qui gagnent, pas qui bloquent presque tous les
+> signaux »
+
+Après 3 pertes, le mode strict refusait toute zone touchée dans les 90
+dernières minutes. Avec l'englobante M1, exigée depuis le 28/12, il ne restait
+que 2 signaux en 85 jours de rejeu (20 paires). Sans cette règle : 408 signaux,
+58,1 % de gagnés, ou 117 à 63,2 % en comptant les marques perdantes du moment
+(niveau évident, vagues longues). Une zone touchée depuis moins de 15 minutes gagne d'ailleurs
+autant que les autres (54,4 % sur 2 249).
+
+Le mode strict n'a donc plus qu'un palier, dès 2 pertes d'affilée. Rien d'autre
+ne change. Les signaux déjà écartés pour cette raison restent dans `/strict`.

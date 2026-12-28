@@ -738,42 +738,6 @@ def test_series_relit_les_bougies_sur_sa_propre_connexion(tmp_path,
     assert len(c._contacts_relus) == 1
 
 
-def test_strict_relit_aussi_les_contacts_des_ordres_d_avant(tmp_path,
-                                                             monkeypatch):
-    """« 5 des 95 ordres seraient partis après 3 pertes » : ce compte doit
-    voir les contacts d'un ordre passé avant qu'on les mesure."""
-    from maxprofit.execution.journal import JournalExecution
-    from maxprofit.store.db import open_read_write
-    from test_plan_demo import (PAIRES_TEST, CourtierFactice, LecteurFactice,
-                                _plan)
-    base = tmp_path / "e.db"
-    c = P.CoursePlanDemo(LecteurFactice(), CourtierFactice([]),
-                         JournalExecution(base, campagne="p"), _plan(),
-                         PAIRES_TEST)
-    b = _bougies(CHUTE + MONTE + DESCEND + [1])
-    # Trois ordres de même mesure ; les bougies du dernier ne sont plus là.
-    for retard in (3, 4, 5):
-        o = _ordre(b, retard=retard, marquage=1.0, marquage_heure=1.0,
-                   elan_30m=0.0)
-        o.pair = "EURUSD_otc" if retard < 5 else "GBPUSD_otc"
-        c.journal.ecrire(o)
-
-    class Lecteur:
-        def __init__(self, conn):
-            self.conn = conn
-
-        def candles(self, paire, tf, debut, fin):
-            return ([x for x in b if debut <= x.ts_sec <= fin]
-                    if paire == "EURUSD_otc" else [])
-    monkeypatch.setattr(P, "MarketReader", Lecteur)
-    texte = P.strict(c, ouvrir=lambda: open_read_write(base))
-    assert "Sur vos 2 ordres pris hors de lui" in texte, texte
-    contextes = R.contextes_relus(
-        c.journal.toutes(),
-        lambda p, a, z: Lecteur(None).candles(p, 60, a, z), {})
-    assert P.ordres_que_le_mode_strict_laisse(contextes, ()) == (2, 2, 0)
-
-
 def test_la_commande_series_repond():
     from maxprofit.hosting.telegram import COMMANDES
     from test_telegram import FauxClient, _bot, _message, _traiter
