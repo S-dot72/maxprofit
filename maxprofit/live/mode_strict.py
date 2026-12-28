@@ -5,23 +5,15 @@ Demandé le 25/12 : « Après deux pertes avertis qu'on est passé en mode stric
 j'aimerais qu'on analyse ce mode dès son lancement dans le bot pour voir ses
 faiblesses ».
 
-Après deux pertes d'affilée, la course écarte des signaux (les règles sont
-dans `plan_demo.motifs_du_mode_strict`). Ses ordres ne montrent que ce que le
-mode strict laisse partir ; ses faiblesses sont dans ce qu'il écarte. Chaque
-signal écarté est donc noté avec ses raisons, puis jugé à son échéance sur nos
-bougies, sans ordre : aurait-il gagné ?
+Après deux pertes d'affilée, et jusqu'au premier gain, la course n'entre que
+sur une englobante M1 (`plan_demo.ENTREE_DU_MODE_STRICT`). Deux faiblesses sont
+cherchées : une attente trop longue avant l'ordre suivant, et un premier ordre
+qui perd quand même. Celle-ci n'est dite PROUVÉE que si l'écart tient à 95 % ;
+sinon, elle est « à surveiller ».
 
-Cinq faiblesses sont cherchées :
-
-- un tri trop serré : presque aucun signal ne passe, la course attend ;
-- une raison qui écarte des signaux GAGNANTS ;
-- un tri qui ne trie pas : ce qu'il écarte gagne autant que ce qu'il laisse ;
-- une attente trop longue avant l'ordre suivant ;
-- un premier ordre qui perd quand même, et la série qui continue.
-
-Sur vingt signaux, le hasard seul dépasse le seuil presque une fois sur deux :
-une faiblesse n'est dite PROUVÉE que si l'écart tient à 95 %. Sinon, elle est
-« à surveiller ».
+Du 25 au 28/12, il écartait aussi des signaux selon leurs marques. Chacun a été
+noté avec ses raisons et jugé à son échéance sur nos bougies, sans ordre :
+/strict garde ce bilan. La lecture du marché note les siens de la même façon.
 
 ⚠ Ce module compte, il ne décide de rien et ne lit aucune base.
 """
@@ -31,10 +23,9 @@ from __future__ import annotations
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from math import sqrt
 from statistics import median
 
-from maxprofit.apprentissage.lecons import SEUIL, wilson
+from maxprofit.apprentissage.lecons import wilson
 
 #: En dessous, une proportion ne dit rien : la même barre que /bilan.
 ASSEZ_POUR_JUGER = 20
@@ -44,15 +35,13 @@ ATTENTE_LONGUE_SEC = 3 * 3600
 ASSEZ_DE_PREMIERS_ORDRES = 10
 #: /strict compte ensemble les ordres pris après tant de pertes ou plus.
 PERTES_OU_PLUS = 3
-#: Un tri qui laisse partir moins d'un ordre sur dix est trop serré.
-PASSAGE_MINIMAL = 0.10
 #: Ce que rapporte un gain, en mises, au payout maximum.
 GAIN_PAR_MISE = 0.92
 
 
 @dataclass
 class SignalEcarte:
-    """Un signal que le mode strict n'a pas joué, et ce qu'il aurait donné."""
+    """Un signal que la course n'a pas joué, et ce qu'il aurait donné."""
 
     #: L'entrée qu'il aurait eue : la fin de sa bougie.
     ts_sec: int
@@ -203,46 +192,11 @@ def compte_des_ecartes(ecartes: Iterable[SignalEcarte]) -> str:
     return f"{len(liste)} signal(aux) écarté(s) : " + ", ".join(morceaux)
 
 
-def faiblesses(passages: Sequence[Declenchement],
-               ecartes: Sequence[SignalEcarte], pris: Sequence,
-               libelles: Mapping[str, str], maintenant: int,
-               passage: Sequence[tuple[int, int, int]] = ()
+def faiblesses(passages: Sequence[Declenchement], maintenant: int
                ) -> list[tuple[bool, str]]:
-    """Ce que les comptes reprochent au mode strict : (prouvé ?, texte). Un
-    tri serré et une attente sont des faits ; un taux doit tenir à 95 % pour
-    être prouvé. `passage` : (pertes, ordres laissés partir, ordres) de chaque
-    palier, sur les ordres pris hors de lui."""
+    """Ce que les comptes reprochent au mode strict : (prouvé ?, texte). Une
+    attente est un fait ; un taux doit tenir à 95 % pour être prouvé."""
     sortie = []
-    for pertes, laisses, n in passage:
-        if n >= ASSEZ_POUR_JUGER and laisses < PASSAGE_MINIMAL * n:
-            sortie.append((
-                True, f"après {pertes} pertes, il ne laisse presque rien "
-                f"partir : {laisses} de vos {n} ordres. La course peut "
-                f"attendre " + ("des jours" if laisses else
-                                "sans fin (MODE_STRICT=0 le coupe)")))
-    juges = [r for r in ecartes if r.issue in ("win", "loose")]
-    for motif in dict.fromkeys(m for r in juges for m in r.motifs):
-        sous = [r for r in juges if motif in r.motifs]
-        gagnes = _gagnes(sous, "issue")
-        if len(sous) >= ASSEZ_POUR_JUGER and gagnes / len(sous) >= SEUIL:
-            sortie.append((
-                wilson(gagnes, len(sous), 1.96)[0] >= SEUIL,
-                f"« {libelles.get(motif, motif)} » écarte des gagnants : "
-                f"{gagnes} de ses {len(sous)} signaux auraient gagné "
-                f"({gagnes / len(sous):.0%}, au-dessus du seuil de "
-                f"{SEUIL:.1%})"))
-    if len(juges) >= ASSEZ_POUR_JUGER and len(pris) >= ASSEZ_POUR_JUGER:
-        ecarte = _gagnes(juges, "issue") / len(juges)
-        laisse = _gagnes(pris) / len(pris)
-        if ecarte >= laisse:
-            ensemble = ((_gagnes(juges, "issue") + _gagnes(pris))
-                        / (len(juges) + len(pris)))
-            ecart = sqrt(ensemble * (1 - ensemble)
-                         * (1 / len(juges) + 1 / len(pris)))
-            sortie.append((
-                ecarte - laisse >= 1.645 * ecart > 0,
-                f"il ne trie pas : ce qu'il écarte aurait gagné {ecarte:.0%} "
-                f"du temps, ce qu'il laisse partir gagne {laisse:.0%}"))
     attentes = [p.attente if p.attente is not None else maintenant - p.debut
                 for p in passages
                 if p.attente is not None or (p.fin is None and not p.coupe)]
@@ -265,15 +219,13 @@ def faiblesses(passages: Sequence[Declenchement],
 
 def texte_de_l_analyse(campagnes: Sequence[Sequence],
                        ecartes: Sequence[SignalEcarte], *, maintenant: int,
-                       depuis: int, seuil: int, etat: str, evite: str,
-                       laisse: tuple[int, int] | None,
+                       depuis: int, seuil: int, etat: str,
                        libelles: Mapping[str, str], entree: str = "") -> str:
     """Le message de /strict.
 
     `campagnes` : les ordres de chaque campagne, la plus récente en dernier
-    (un nouveau plan remet le compte des pertes à zéro). `laisse` : (ordres
-    pris hors de lui, combien il en aurait laissé partir).
-    `entree` : ce que l'ordre attend en plus du tri, en clair.
+    (un nouveau plan remet le compte des pertes à zéro). `ecartes` : ce que
+    son ancien tri n'a pas joué. `entree` : ce que l'ordre attend, en clair.
     """
     passages = [p for k, ordres in enumerate(campagnes)
                 for p in declenchements(ordres, seuil, depuis,
@@ -284,15 +236,10 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
     juges = [r for r in ecartes if r.issue in ("win", "loose")]
 
     lignes = [f"🛡 <b>Mode strict</b> — {etat}",
-              f"Après {seuil} pertes d'affilée, il évite : {evite}."]
+              f"Il commence après {seuil} pertes d'affilée et finit au "
+              f"premier gain."]
     if entree:
         lignes.append(entree)
-    if laisse and laisse[0]:
-        lignes.append(
-            f"Sur vos {laisse[0]} ordres pris hors de lui, il en aurait "
-            f"laissé partir {laisse[1]}"
-            + (", sans compter l'attente de l'englobante." if entree
-               else "."))
 
     jour = time.strftime("%d/%m", time.gmtime(depuis))
     lignes.append(f"\n<b>Ses passages</b> depuis le {jour} : {len(passages)}")
@@ -342,10 +289,11 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
         lignes.append(f"• Avant lui, après {seuil} pertes ou plus : "
                       f"{_taux(_gagnes(avant), len(avant))}")
 
-    lignes.append("\n<b>Les signaux qu'il a écartés</b> (notés depuis le "
-                  "25/12, un par paire et par quart d'heure, jugés à "
-                  "l'échéance sans ordre)")
-    lignes.append("• " + compte_des_ecartes(ecartes))
+    if ecartes:
+        lignes.append("\n<b>Ce que son ancien tri a écarté</b> (du 25 au "
+                      "28/12, un par paire et par quart d'heure, jugés à "
+                      "l'échéance sans ordre)")
+        lignes.append("• " + compte_des_ecartes(ecartes))
     if juges:
         gagnes = _gagnes(juges, "issue")
         effet = len(juges) - gagnes - GAIN_PAR_MISE * gagnes
@@ -362,17 +310,13 @@ def texte_de_l_analyse(campagnes: Sequence[Sequence],
                    for n, g, m in sorted(comptes, key=lambda x: -x[0])]
 
     lignes.append("\n<b>Ses faiblesses</b>")
-    trouvees = faiblesses(
-        passages, ecartes, pris, libelles, maintenant,
-        passage=((seuil, laisse[1], laisse[0]),) if laisse else ())
+    trouvees = faiblesses(passages, maintenant)
     lignes += [f"⚠ {texte}" for prouve, texte in trouvees if prouve]
     lignes += [f"À surveiller (pas encore prouvé) : {texte}"
                for prouve, texte in trouvees if not prouve]
-    if len(juges) < ASSEZ_POUR_JUGER or len(pris) < ASSEZ_POUR_JUGER:
-        lignes.append(
-            f"Trop tôt pour juger son tri : {len(juges)} signaux écartés "
-            f"jugés et {len(pris)} ordres pris sous lui, il en faut "
-            f"{ASSEZ_POUR_JUGER} de chaque.")
+    if len(pris) < ASSEZ_POUR_JUGER:
+        lignes.append(f"Trop tôt pour le juger : {len(pris)} ordres pris sous "
+                      f"lui, il en faut {ASSEZ_POUR_JUGER}.")
     elif not trouvees:
         lignes.append("Aucune mesurée pour l'instant.")
     return "\n".join(lignes)

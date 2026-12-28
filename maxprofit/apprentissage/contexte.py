@@ -339,7 +339,7 @@ def cassure_m1(bougies: Sequence[Candle], call: bool) -> float | None:
     au 26/11, 46,6 % contre 52,3 % sur nos ordres, et 47,7 % contre 53,7 %
     hors échantillon (20-27/12, hypothèse fixée avant). Hors des zones, le
     même motif reste à 50 %. Hors de `CARACTERISTIQUES` : les leçons ne le
-    voient pas ; le mode strict l'évite (`plan_demo.motifs_du_mode_strict`).
+    voient pas ; la lecture du marché la compte (`plan_demo.signes_contraires`).
     """
     n = len(bougies)
     if n < 70:

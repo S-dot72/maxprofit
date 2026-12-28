@@ -292,7 +292,7 @@ COMMANDES = [
     ("simulation", "Martingale 3 / 2 pas / sans, simulées sur l'historique"),
     ("bilan", "Taux de réussite réel des ordres, par période et par paire"),
     ("series", "Ce qui nous fait perdre : séries de pertes, pas de martingale, cas par cas"),
-    ("strict", "Le mode strict après 2 pertes : ses passages, ce qu'il écarte, ses faiblesses"),
+    ("strict", "Le mode strict après 2 pertes : ses passages, ses ordres, ses faiblesses"),
     ("recaler", "Aligner le solde du plan sur celui du broker, même campagne (admin)"),
     ("classement", "Les N meilleures paires à coller dans PAIRES_FIXES ; « épinglées » ou une liste de paires : part du temps au payout maximum"),
     ("stockage", "Place occupée, croissance, répétitions des payouts"),

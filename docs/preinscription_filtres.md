@@ -416,20 +416,35 @@ trop loin n'écrase pas les bougies : son prix s'affiche au bord de l'image.
 Rien de tout cela n'est appris ni n'écarte un ordre. Le temps qu'il faut pour
 atteindre la nouvelle résistance se mesure avec `/indices`.
 
-### Avenant du 28/12 : le 2e palier du mode strict est retiré
+### Avenant du 28/12 : le tri du mode strict est retiré
 
-Demandé par l'utilisateur :
+Demandé par l'utilisateur, chiffres à l'appui :
 
 > « Il laisse trop peu de signaux passer »
 > « il nous faut des trucs qui gagnent, pas qui bloquent presque tous les
 > signaux »
 
-Après 3 pertes, le mode strict refusait toute zone touchée dans les 90
-dernières minutes. Avec l'englobante M1, exigée depuis le 28/12, il ne restait
-que 2 signaux en 85 jours de rejeu (20 paires). Sans cette règle : 408 signaux,
-58,1 % de gagnés, ou 117 à 63,2 % en comptant les marques perdantes du moment
-(niveau évident, vagues longues). Une zone touchée depuis moins de 15 minutes gagne d'ailleurs
-autant que les autres (54,4 % sur 2 249).
+**Le défaut.** En production, le mode strict a refusé 21 signaux sur 26 le
+26/12 et 23 sur 25 le 27/12. L'englobante M1, exigée depuis le 28/12, s'y
+ajoutait : la course serait restée des jours sans ordre.
 
-Le mode strict n'a donc plus qu'un palier, dès 2 pertes d'affilée. Rien d'autre
-ne change. Les signaux déjà écartés pour cette raison restent dans `/strict`.
+**Rejeu de 85 jours, 20 paires, englobante et lecture du marché comprises :**
+
+| Mode strict | Gagnés | Par jour |
+|---|---|---|
+| Ses deux paliers, marques non comptées | 2 signaux en tout | 0,02 |
+| 1er palier, avec les marques du moment | 63,2 % (117) | 1,4 |
+| Sans aucun tri | 58,9 % (472) | 5,6 |
+
+L'écart entre 63,2 et 58,9 % n'est pas prouvé. Ce que les marques retiraient
+aurait gagné 56,0 % (291). La période du 26/11 au 05/12 perd dans tous les cas
+(48,7 % sur 39 sans tri).
+
+**La règle.** Dès 2 pertes d'affilée, et jusqu'au premier gain, un ordre
+n'entre que sur une englobante M1. Le mode strict n'écarte plus aucun signal :
+ni marques, ni heure, ni élan, ni contacts. La lecture du marché (3 signes
+contraires sur 5) s'applique comme à tout moment.
+
+**L'effet sur les études marquées.** Les ordres pris après 2 pertes portent de
+nouveau leurs marques : le regard du 31/12 en comptera davantage. `/strict`
+garde le bilan des signaux écartés du 25 au 28/12.

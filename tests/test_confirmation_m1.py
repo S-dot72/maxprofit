@@ -414,9 +414,8 @@ def test_l_activite_dit_ce_que_l_englobante_retient():
     from maxprofit.live.plan_demo import texte_activite
     texte = lambda **a: texte_activite({"signaux": 9, **a}, 3)
     assert ("mode strict : 5 signal(aux) ont attendu une englobante, 1 l'ont "
-            "eue, 2 écarté(s) en cassure M1, 3 signal(aux) non joué(s)"
-            ) in texte(strict_englobante=1, strict_sans_englobante=4,
-                       strict_cassure=2, renfort=3)
+            "eue, 2 écarté(s) en cassure M1") in texte(
+        strict_englobante=1, strict_sans_englobante=4, strict_cassure=2)
     assert "mode strict : 4 signal(aux) ont attendu une englobante, 0 l'ont " \
         "eue" in texte(strict_sans_englobante=4)
     assert "mode strict : 2 écarté(s) en cassure M1" in texte(strict_cassure=2)
