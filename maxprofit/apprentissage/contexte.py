@@ -275,6 +275,60 @@ def marche_coince(bougies: Sequence[Candle]) -> float | None:
     return float(all(a * b == -1 for a, b in zip(couleurs, couleurs[1:])))
 
 
+def lecture_du_marche(bougies: Sequence[Candle], call: bool
+                      ) -> tuple[bool, bool]:
+    """Ce qu'un trader lit sur les 100 dernières minutes CONTRE ce trade,
+    demandé le 27/12 (« lower high et lower low […] il a cassé l'ancien
+    support, il a fait un retest, les vendeurs l'ont rejeté avec une
+    englobante »). Pour un achat ; en miroir pour une vente. Rend :
+
+    - la tendance contraire : dernier sommet sous le précédent, et le prix
+      passe sous le dernier creux ;
+    - le support cassé, retesté par dessous, puis rejeté par une bougie
+      baissière plus grande que la haussière d'avant, sans être repris.
+
+    Un sommet ou un creux dépasse les 5 bougies de chaque côté. Hors de
+    `CARACTERISTIQUES` : les leçons ne le voient pas.
+    """
+    # Tout est lu dans le sens d'un achat : une vente se lit prix retournés.
+    q = [(b.open, b.high, b.low, b.close) if call
+         else (-b.open, -b.low, -b.high, -b.close) for b in bougies[-100:]]
+    n, k = len(q), 5
+    if n < 2 * k + 1:
+        return False, False
+    amplitude = _moyenne([h - l for _, h, l, _ in q[-60:]]) or 1e-12
+
+    def autour(i):
+        return (q[j] for j in range(i - k, i + k + 1) if j != i)
+    sommets = [q[i][1] for i in range(k, n - k)
+               if all(q[i][1] > x[1] for x in autour(i))]
+    creux = [i for i in range(k, n - k)
+             if all(q[i][2] < x[2] for x in autour(i))]
+    tendance = (len(sommets) >= 2 and sommets[-1] < sommets[-2]
+                and bool(creux)
+                and min(x[2] for x in q[-3:]) < q[creux[-1]][2])
+    return tendance, any(_casse_puis_rejete(q, i + k + 1, q[i][2], amplitude)
+                         for i in creux)
+
+
+def _casse_puis_rejete(q, debut: int, support: float,
+                       amplitude: float) -> bool:
+    """Vrai si `support`, cassé en clôture à partir de `debut`, a été retesté
+    puis rejeté, et que le prix est encore sous la clôture du rejet."""
+    n = len(q)
+    casse = next((j for j in range(debut, n) if q[j][3] < support), n)
+    for r in range(casse + 1, n):
+        if q[r][3] > support + 0.25 * amplitude:
+            return False                     # repris : plus un support cassé
+        if q[r][1] < support - 0.5 * amplitude:
+            continue
+        for e in range(max(r, casse + 2), min(r + 3, n)):
+            corps, avant = q[e][3] - q[e][0], q[e - 1][3] - q[e - 1][0]
+            if corps < 0 < avant < -corps and q[-1][3] <= q[e][3]:
+                return True
+    return False
+
+
 def cassure_m1(bougies: Sequence[Candle], call: bool) -> float | None:
     """1.0 si la touche casse le dernier creux d'une minute (sommet pour une
     vente) ET que la bougie de signal clôture au-delà ; 0.0 sinon (pas de
@@ -283,7 +337,7 @@ def cassure_m1(bougies: Sequence[Candle], call: bool) -> float | None:
     Demandé le 27/12 (« un creux nouveau sur timeframe 1 minute »). Sur les
     zones de la stratégie, à 15 min : 50,3 % contre 54,1 % au rejeu du 14/10
     au 26/11, 46,6 % contre 52,3 % sur nos ordres, et 47,7 % contre 53,7 %
-    hors échantillon (06-27/12, hypothèse fixée avant). Hors des zones, le
+    hors échantillon (20-27/12, hypothèse fixée avant). Hors des zones, le
     même motif reste à 50 %. Hors de `CARACTERISTIQUES` : les leçons ne le
     voient pas ; le mode strict l'évite (`plan_demo.motifs_du_mode_strict`).
     """
