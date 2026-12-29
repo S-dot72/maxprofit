@@ -194,6 +194,9 @@ class SuperviseurCourse:
         #: d'une martingale ni pendant qu'un ordre vit. Les `IMMEDIATES`
         #: n'attendent que l'ordre.
         self._consigne: str | None = None
+        #: L'entrée choisie sur Telegram depuis le démarrage du service, ou
+        #: `None` : la course lit alors la configuration enregistrée.
+        self._entree_englobante: bool | None = None
         #: Un nouveau plan attendait quand l'arrêt a été demandé : /demarrer
         #: le lancera, au lieu de reprendre celui qui s'arrête. Vrai jusqu'à
         #: ce qu'une course soit construite dessus.
@@ -286,6 +289,14 @@ class SuperviseurCourse:
             self._consigne = None
             return True
 
+    def regler_l_entree(self, englobante: bool) -> None:
+        """L'entrée change au signal suivant, sans relancer la course. Gardée
+        pour une course en construction, qui a peut-être déjà lu l'ancienne."""
+        with self._verrou:
+            self._entree_englobante = englobante
+            if self._course is not None:
+                self._course.entree_englobante = englobante
+
     def ordre_permis(self, session_entamee: bool) -> bool:
         """Un ordre peut-il partir ? Sous une consigne, seulement celui qui
         finit une session entamée ; si elle est immédiate, aucun.
@@ -361,7 +372,10 @@ class SuperviseurCourse:
                     self._nouveau_plan_attend = False
                 course = self._fabriquer(self._alerter)
                 course.ordre_permis = self.ordre_permis
-                self._course = course
+                with self._verrou:
+                    if self._entree_englobante is not None:
+                        course.entree_englobante = self._entree_englobante
+                    self._course = course
                 self._prochaine_verification = (time.monotonic()
                                                 + self.verification_sec)
                 self._etape = None

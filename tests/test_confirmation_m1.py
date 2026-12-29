@@ -413,10 +413,43 @@ def test_l_activite_dit_ce_que_l_englobante_retient():
     passés les signaux."""
     from maxprofit.live.plan_demo import texte_activite
     texte = lambda **a: texte_activite({"signaux": 9, **a}, 3)
-    assert ("mode strict : 5 signal(aux) ont attendu une englobante, 1 l'ont "
-            "eue, 2 écarté(s) en cassure M1") in texte(
+    assert ("englobante M1 : 5 signal(aux) l'ont attendue, 1 l'ont eue, "
+            "2 écarté(s) en cassure M1") in texte(
         strict_englobante=1, strict_sans_englobante=4, strict_cassure=2)
-    assert "mode strict : 4 signal(aux) ont attendu une englobante, 0 l'ont " \
-        "eue" in texte(strict_sans_englobante=4)
-    assert "mode strict : 2 écarté(s) en cassure M1" in texte(strict_cassure=2)
-    assert "mode strict" not in texte()
+    assert "englobante M1 : 4 signal(aux) l'ont attendue, 0 l'ont eue" in \
+        texte(strict_sans_englobante=4)
+    assert "englobante M1 : 2 écarté(s) en cassure M1" in \
+        texte(strict_cassure=2)
+    assert "englobante" not in texte()
+
+
+# --- /entree_englobante : l'englobante pour tous les ordres (28/12) -----------
+
+@pytest.mark.parametrize("mode", TOUS_LES_REGLAGES)
+def test_sur_choix_tous_les_ordres_attendent_une_englobante(course, mode):
+    """Sans une seule perte, le signal brut ne part plus ; l'englobante joue,
+    et l'ordre n'est pas dit « mode strict »."""
+    c = course(mode)
+    c.entree_englobante = True
+    assert not c._renfort_actif
+    serie = _suite(-2, 4)
+    assert c._confirmer_en_m1("EURUSD_otc", _signal(79), serie[:80],
+                              _vue(79)) is None
+    assert c._confirmer_en_m1("EURUSD_otc", None, serie[:81], _vue(80)) is None
+    ordre = c._confirmer_en_m1("EURUSD_otc", None, serie, _vue(81))
+    assert ordre.reason == "zone ; englobante M1 n°2 après le signal"
+    assert c._entree_englobante
+    if mode == "0":
+        c.entree_englobante = False              # /entree_normale
+        signal = _signal(81)
+        assert c._confirmer_en_m1("EURUSD_otc", signal, serie,
+                                  _vue(81)) is signal
+        assert not c._entree_englobante
+
+
+def test_une_strategie_deja_retournee_n_attend_pas_l_englobante(course):
+    c = course("0")
+    c.entree_englobante, c.englobante_en_strict = True, False
+    signal = _signal(79)
+    assert c._confirmer_en_m1("EURUSD_otc", signal, DESCENTE,
+                              _vue(79)) is signal

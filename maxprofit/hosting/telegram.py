@@ -279,6 +279,8 @@ COMMANDES = [
     ("sessions", "Sessions par jour, ex. /sessions 6 (admin)"),
     ("pas", "Pas de martingale par session, ex. /pas 3 (admin)"),
     ("filtres", "Filtres de qualité des signaux : /filtres qualite (admin)"),
+    ("entree_englobante", "N'entrer que sur une englobante M1 : gagne plus souvent au rejeu, deux fois moins d'ordres (admin)"),
+    ("entree_normale", "Entrer dès le signal : plus d'ordres (admin)"),
     ("demarrer", "Lancer la course, ou reprendre le plan arrêté (admin)"),
     ("demarrer_nouveau", "Nouveau plan au jour 1, sur le même capital (admin)"),
     ("arreter", "Arrêter la course, la collecte continue (admin)"),
@@ -346,6 +348,7 @@ AIDE = (
     "/configurer — régler pas à pas\n"
     "/configuration — le réglage et sa projection à 30 jours\n"
     "/mode, /compte, /capital, /risque, /sessions — modifier\n"
+    "/entree_englobante, /entree_normale — par quoi le bot entre\n"
     "/demarrer — lancer ou reprendre · /arreter — arrêter\n"
     "/demarrer_nouveau — nouveau plan, sur le même capital\n\n"
     "<b>Administration</b>\n"
@@ -409,7 +412,7 @@ INSTRUCTIONS_JETON = (
 #: Les commandes de réglage, servies par `hosting.pilotage`.
 COMMANDES_DE_PILOTAGE = ("configuration", "configurer", "mode", "compte",
                          "capital", "risque", "sessions", "pas", "filtres",
-                         "demarrer", "arreter", "recaler")
+                         "entree", "demarrer", "arreter", "recaler")
 
 
 def _commande(texte: str) -> str:

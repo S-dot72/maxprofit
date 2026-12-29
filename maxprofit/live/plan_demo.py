@@ -504,6 +504,9 @@ FRAICHEUR_MAX_SEC = 90
 
 #: Sans ordre depuis ce délai, la course prévient avec le relevé horaire.
 SILENCE_SEC = 3 * 3600
+#: Quand tous les ordres attendent une englobante M1, 2 ou 3 par jour, trois
+#: heures sans ordre sont ordinaires.
+SILENCE_ENGLOBANTE_SEC = 12 * 3600
 
 #: Minutes relues à chaque rafraîchissement du cache des bougies, en plus des
 #: nouvelles : une bougie écrite incomplète lors d'une coupure peut être
@@ -1258,6 +1261,9 @@ class CoursePlanDemo:
         #: En mode strict, l'ordre attend-il une englobante M1 ? Pour la même
         #: raison, pas celui d'une prise de liquidité.
         self.englobante_en_strict = not deja_retournee
+        #: `/entree_englobante` : l'attendre pour TOUS les ordres. Posée par
+        #: la configuration, changée en route depuis Telegram (autre fil).
+        self.entree_englobante = False
         #: `CRITERES` : critères de validation exigés (voir `CRITERES`).
         self.criteres_exiges = criteres_exiges()
         #: Paires que l'utilisateur a retirées de la course.
@@ -1909,8 +1915,9 @@ class CoursePlanDemo:
           du trade et casser l'extrême de la précédente.
         - « 0 » : ZoneH1 seule.
 
-        En mode strict, une englobante M1 remplace le réglage, quel qu'il
-        soit (`STRICT_ENGLOBANTE_BOUGIES`).
+        En mode strict, ou à tout moment après /entree_englobante, une
+        englobante M1 remplace le réglage, quel qu'il soit
+        (`STRICT_ENGLOBANTE_BOUGIES`).
 
         Rend le signal à jouer maintenant, ou `None`.
         """
@@ -1950,7 +1957,8 @@ class CoursePlanDemo:
                 sortie = replace(initial, decided_at_ms=vue.now_ms,
                                  reason=initial.reason + (
                                      f" ; englobante M1 n°{ecart} après le "
-                                     f"signal (mode strict)" if strict else
+                                     f"signal{self._en_mode_strict()}"
+                                     if strict else
                                      f" ; confirmé par la bougie M1 n°{ecart}"
                                      f" après le signal"))
                 self._entree_englobante = strict
@@ -1973,11 +1981,19 @@ class CoursePlanDemo:
         return sortie
 
     def _attend_une_englobante(self) -> bool:
-        """Vrai si l'ordre suivant n'entre que sur une englobante M1 : le mode
-        strict est en vigueur, et la stratégie n'a pas déjà attendu son
-        retournement."""
-        return (self.englobante_en_strict and self._renfort_actif
-                and RENFORT_APRES_PERTES is None)
+        """Vrai si l'ordre suivant n'entre que sur une englobante M1 : c'est
+        l'entrée choisie, ou le mode strict est en vigueur ; et la stratégie
+        n'a pas déjà attendu son retournement."""
+        return self._toujours_une_englobante() or (
+            self.englobante_en_strict and self._renfort_actif
+            and RENFORT_APRES_PERTES is None)
+
+    def _toujours_une_englobante(self) -> bool:
+        """/entree_englobante : le mode strict n'a plus rien à ajouter."""
+        return self.entree_englobante and self.englobante_en_strict
+
+    def _en_mode_strict(self) -> str:
+        return "" if self._toujours_une_englobante() else " (mode strict)"
 
     def _paire_perdante(self, paire: str) -> bool:
         """Vrai si la paire perd de façon PROUVÉE (le ⚠ de /apprentissage).
@@ -2492,7 +2508,7 @@ class CoursePlanDemo:
                 f"{heure:%H:%M} UTC · échéance "
                 f"{self.strategie.p.expiry_sec // 60} min"
                 + texte_de_l_ouverture(bougies[-1].close, call, execution)
-                + ("\nentrée sur une englobante M1 (mode strict)"
+                + (f"\nentrée sur une englobante M1{self._en_mode_strict()}"
                    if (ctx or {}).get("entree_englobante")
                    else f"\nconfirmation M1 : {self.confirmation_m1}"
                    if self.confirmation_m1 != "0" else "")
@@ -2906,6 +2922,9 @@ class CoursePlanDemo:
         if RENFORT_APRES_PERTES is not None or not self._pertes_lues:
             return
         e, n, seuil = self.etat, self._pertes_vues, self._seuil_renfort()
+        if self._toujours_une_englobante():
+            e.strict_palier = 0         # rien ne change après 2 pertes
+            return
         palier = 0 if seuil is None or n < seuil else seuil
         avant, e.strict_palier = e.strict_palier, palier
         if palier == avant:
@@ -3024,6 +3043,9 @@ class CoursePlanDemo:
 
     def _ligne_renfort(self) -> str:
         """Pour /etat : le tri en vigueur, lu sans toucher au journal."""
+        if self._toujours_une_englobante():
+            return (f"  🕯 entrée seulement sur une englobante M1 : "
+                    f"{len(self._en_attente)} signal(aux) en attendent une")
         seuil = self._seuil_renfort()
         if seuil is None or not self._renfort_actif:
             return ""
@@ -3045,9 +3067,11 @@ class CoursePlanDemo:
         pourquoi.
         """
         maintenant = int(time.time())
+        toujours = self._toujours_une_englobante()
+        silence = SILENCE_ENGLOBANTE_SEC if toujours else SILENCE_SEC
         dernier = self.etat.dernier_trade[1] if self.etat.dernier_trade \
             else self.etat.demarre_ts
-        if not dernier or maintenant - dernier < SILENCE_SEC \
+        if not dernier or maintenant - dernier < silence \
                 or self.etat.session is not None \
                 or self._silence_signale_depuis == dernier:
             return
@@ -3055,10 +3079,12 @@ class CoursePlanDemo:
                 self.etat.journee.arret is not None and self.mode_trading:
             return                      # journée terminée : silence voulu
         self._silence_signale_depuis = dernier
-        heures = SILENCE_SEC // 3600
+        heures = silence // 3600
         self._prevenir(
             f"🔕 <b>Aucun ordre depuis {(maintenant - dernier) / 3600:.1f} h"
-            f"</b>\n{texte_activite(self.etat.activite_depuis(heures), heures)}")
+            f"</b>\n{texte_activite(self.etat.activite_depuis(heures), heures)}"
+            + ("\n🕯 Tous les ordres attendent une englobante M1. Pour en "
+               "avoir plus : /entree_normale" if toujours else ""))
 
     def _journaliser(self, jeton: str, execution) -> bool:
         """Complète la réservation `jeton` avec l'ordre tel qu'il est parti.
@@ -4026,8 +4052,8 @@ def texte_activite(a: dict[str, int], heures: int) -> str:
 
 
 def _texte_du_tri(a: dict[str, int]) -> str:
-    """Les signaux que le renfort a écartés, ou ce que l'englobante du mode
-    strict a retenu."""
+    """Les signaux que le renfort a écartés, ou ce que l'attente d'une
+    englobante a retenu."""
     if RENFORT_APRES_PERTES is not None:
         return "" if not a.get("renfort") else (
             f" ; renfort après {RENFORT_APRES_PERTES} pertes : "
@@ -4037,11 +4063,11 @@ def _texte_du_tri(a: dict[str, int]) -> str:
     eues = a.get("strict_englobante", 0)
     attendues = eues + a.get("strict_sans_englobante", 0)
     if attendues:
-        morceaux.append(f"{attendues} signal(aux) ont attendu une englobante, "
+        morceaux.append(f"{attendues} signal(aux) l'ont attendue, "
                         f"{eues} l'ont eue")
     if a.get("strict_cassure"):
         morceaux.append(f"{a['strict_cassure']} écarté(s) en cassure M1")
-    return " ; mode strict : " + ", ".join(morceaux) if morceaux else ""
+    return " ; englobante M1 : " + ", ".join(morceaux) if morceaux else ""
 
 
 def _texte_des_marques(a: dict[str, int]) -> str:
@@ -4660,6 +4686,31 @@ def texte_des_ouvertures(ordres) -> list[str]:
             f"{contre}/{len(ecarts)} ordres ouverts en notre défaveur"]
 
 
+def _lignes_entrees(ordres, ligne) -> list[str]:
+    """L'entrée sur une englobante M1 face à l'entrée normale, depuis le
+    premier ordre entré ainsi (28/12). Le verdict est fixé avant tout résultat :
+    l'intervalle à 95 % d'un côté ou de l'autre du seuil."""
+    from maxprofit.apprentissage.lecons import SEUIL, wilson
+
+    sur = [e for e in ordres
+           if ((e.brut or {}).get("contexte") or {}).get("entree_englobante")]
+    if not sur:
+        return []
+    debut = sur[0].clic_ts_ms
+    gardes = {id(e) for e in sur}
+    autres = [e for e in ordres
+              if e.clic_ts_ms >= debut and id(e) not in gardes]
+    bas, haut = wilson(sum(e.resultat == "win" for e in sur), len(sur), 1.96)
+    verdict = ("gagnante, prouvée à 95 %" if bas > SEUIL else
+               "perdante, prouvée à 95 % : /entree_normale" if haut < SEUIL
+               else "trop peu d'ordres pour conclure")
+    return [f"\n<b>Par entrée</b> (depuis le "
+            f"{time.strftime('%d/%m', time.gmtime(debut / 1000))})",
+            ligne("sur une englobante M1", sur),
+            *([ligne("entrée normale", autres)] if autres else []),
+            f"→ englobante : {verdict}"]
+
+
 def texte_du_bilan(executions, maintenant_sec: int,
                    recent_h: int = 48) -> str:
     """Le taux de réussite RÉEL des ordres, et s'il a changé.
@@ -4712,6 +4763,7 @@ def texte_du_bilan(executions, maintenant_sec: int,
     if par_pas:
         lignes.append("\n<b>Par pas</b> (ordres récents seulement)")
         lignes += [ligne(f"pas {k}", v) for k, v in sorted(par_pas.items())]
+    lignes += _lignes_entrees(ordres, ligne)
     lignes += _lignes_contacts(ordres, ligne)
     lignes += _lignes_8e(ordres, ligne)
     lignes += _lignes_marques(ordres, ligne, maintenant_sec)
@@ -4799,7 +4851,10 @@ def texte_du_plan(course, maintenant: int | None = None) -> str:
                           f"{x.profit or 0:+.2f} $")
     else:
         lignes.append("Aucun ordre soldé dans cette campagne.")
-    if mode_strict_actif(maintenant) and RENFORT_APRES_PERTES is None:
+    if course._toujours_une_englobante():
+        lignes.append("🕯 Entrée seulement sur une englobante M1, pour tous "
+                      "les ordres (/entree_normale pour revenir)")
+    elif mode_strict_actif(maintenant) and RENFORT_APRES_PERTES is None:
         lignes.append(
             f"🛡 Mode strict après {MODE_STRICT_APRES_PERTES} pertes d'affilée"
             + (". Il n'entre que sur une englobante M1"
@@ -4880,7 +4935,10 @@ def strict(course, ouvrir=None) -> str:
             pass
     ecartes += list(course.etat.strict_ecartes)
     n = course._pertes_vues
-    if course._seuil_renfort() is None:
+    if course._toujours_une_englobante():
+        etat = ("sans objet : tous les ordres attendent déjà une englobante "
+                "M1 (/entree_normale pour revenir)")
+    elif course._seuil_renfort() is None:
         etat = "coupé (MODE_STRICT=0 sur Render)"
     elif course.etat.strict_palier:
         etat = (f"EN VIGUEUR depuis "
@@ -5476,6 +5534,7 @@ def _assembler(courtier, lecteur, ecriture, journal, plan, paires, campagne,
         course.mode_trading = configuration.mode == "trading"
         course.taille_bougie_max, course.mouvement_heure_max = (
             configuration.seuils_de_qualite())
+        course.entree_englobante = configuration.entree == "englobante"
     log.info("Univers : %s (%s)", mode_univers,
              ", ".join(paires) if mode_univers == UNIVERS_EPINGLEES
              else "tous les actifs au plafond")

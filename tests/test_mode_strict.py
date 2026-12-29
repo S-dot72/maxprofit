@@ -643,3 +643,79 @@ def test_les_refus_de_la_lecture_sont_juges_et_survivent(fabriquer, tmp_path,
     etat, _ = charger_etat(base, "lecture", c.etat.plan)
     base.close()
     assert etat.lecture_ecartes == [note] and etat.strict_ecartes == []
+
+
+# --- /entree_englobante : le mode strict n'a plus rien à ajouter --------------
+
+def test_l_englobante_pour_tous_les_ordres_remplace_le_mode_strict(
+        fabriquer, tmp_path):
+    from maxprofit.live.plan_demo import strict, texte_du_plan
+    from maxprofit.store.db import open_read_write
+    c, messages = fabriquer(["loose"] * 3)
+    c.entree_englobante = True
+    c.tour(), c.tour()
+    assert c._renfort_actif and not any("ode strict" in m for m in messages)
+    assert "entrée seulement sur une englobante M1 : 0 signal(aux) en " \
+        "attendent une" in c._ligne_renfort()
+    plan = texte_du_plan(c)
+    assert "🕯 Entrée seulement sur une englobante M1" in plan
+    assert "Mode strict" not in plan
+    assert "— sans objet : tous les ordres attendent déjà" in strict(
+        c, ouvrir=lambda: open_read_write(tmp_path / "exec.db"))
+    # De retour à l'entrée normale, avec deux pertes : il s'annonce.
+    c.entree_englobante = False
+    c.chercher_un_signal = lambda: None
+    c.tour()
+    assert sum("🛡 <b>Mode strict</b>" in m for m in messages) == 1
+
+
+def test_l_englobante_choisie_pendant_le_mode_strict_ne_l_annonce_pas_fini(
+        fabriquer):
+    c, messages = fabriquer(["loose"] * 2)
+    c.tour(), c.tour()
+    c.entree_englobante = True
+    c.chercher_un_signal = lambda: None
+    c.tour()
+    assert c.etat.strict_palier == 0
+    assert not any("Fin du mode strict" in m for m in messages)
+
+
+@pytest.mark.parametrize("toujours, heures, alerte", [
+    (False, 4, True), (True, 4, False), (True, 13, True)])
+def test_le_silence_ordinaire_depend_de_l_entree(fabriquer, toujours, heures,
+                                                 alerte):
+    """2 ou 3 ordres par jour : trois heures sans ordre ne sont plus une
+    anomalie."""
+    c, messages = fabriquer()
+    c.entree_englobante = toujours
+    c.etat.demarre_ts = int(P.time.time()) - heures * 3600
+    c._signaler_un_silence()
+    assert any("Aucun ordre depuis" in m for m in messages) is alerte
+    assert any("/entree_normale" in m for m in messages) is (
+        alerte and toujours)
+
+
+def test_le_bilan_compare_les_deux_entrees():
+    from test_plan_demo import _ordre_du_journal
+    t = 2_000_000_000
+    ordres = lambda n, gagnes, debut, sur: [
+        _ordre_du_journal("EURUSD_otc", "win" if i < gagnes else "loose",
+                          debut + i) for i in range(n)] if not sur else [
+        _marquer(_ordre_du_journal("EURUSD_otc",
+                                   "win" if i < gagnes else "loose",
+                                   debut + i)) for i in range(n)]
+
+    def _marquer(e):
+        e.brut = {"contexte": {"entree_englobante": 1.0}}
+        return e
+    avant = ordres(5, 5, t - 9000, False)
+    texte = P.texte_du_bilan(avant + ordres(10, 6, t - 5000, True)
+                             + ordres(4, 1, t - 1000, False), t)
+    bloc = texte[texte.index("<b>Par entrée</b>"):]
+    assert "sur une englobante M1 : 6/10 gagnés, <b>60%</b>" in bloc
+    assert "entrée normale : 1/4 gagnés" in bloc, "pas les ordres d'avant"
+    assert "→ englobante : trop peu d'ordres pour conclure" in bloc
+    assert "Par entrée" not in P.texte_du_bilan(avant, t)
+    juge = lambda n, g: P.texte_du_bilan(ordres(n, g, t - 5000, True), t)
+    assert "→ englobante : gagnante, prouvée" in juge(100, 70)
+    assert "prouvée à 95 % : /entree_normale" in juge(100, 35)

@@ -164,6 +164,9 @@ class SuperviseurFactice:
         annule, self.arret_en_attente = self.arret_en_attente, False
         return annule
 
+    def regler_l_entree(self, englobante):
+        self.entree_englobante = englobante
+
 
 @pytest.fixture
 def pilote(tmp_path):
@@ -648,3 +651,38 @@ def test_demarrer_reprendre_relance_la_meme_campagne(pilote):
     assert "Départ" in reponse and campagne in reponse, "rien d'enregistré"
     assert pilote.charger().campagne == campagne, "même campagne"
     assert pilote.sup.relances == 2
+
+
+# --- l'entrée : normale ou englobante (28/12) ---------------------------------
+
+def test_l_entree_se_choisit_sans_changer_le_plan(pilote):
+    """Le plan, son jour et son solde ne bougent pas : l'entrée n'est pas un
+    réglage du plan."""
+    pilote("capital", "250")
+    pilote("demarrer")
+    avant = pilote.charger()
+    assert avant.entree == "normale", "rien ne change sans l'utilisateur"
+    assert "/entree_englobante" in pilote("configuration")
+    reponse = pilote("entree", "englobante")
+    assert reponse.startswith("🕯 <b>Entrée sur englobante</b>")
+    assert "/entree_normale" in reponse
+    apres = pilote.charger()
+    assert apres.entree == "englobante"
+    assert pilote._superviseur().entree_englobante is True
+    assert (apres.campagne, apres.lancee, apres.signature_lancee) == (
+        avant.campagne, avant.lancee, avant.signature_lancee)
+    assert pilote._inchange(apres), "/demarrer reprend le même plan"
+    assert "seulement sur une englobante M1" in pilote("configuration")
+    assert pilote("entree", "").startswith("Entrée : 🕯")
+    assert pilote("entree", "normale").startswith("✅ <b>Entrée normale</b>")
+    assert pilote.charger().entree == "normale"
+    assert pilote("entree", "autre").startswith("⛔")
+    assert pilote.charger().entree == "normale"
+
+
+def test_un_reglage_enregistre_avant_le_28_12_garde_l_entree_normale():
+    ancien = Configuration().to_dict()
+    del ancien["entree"]
+    assert Configuration.from_dict(ancien).entree == "normale"
+    with pytest.raises(BotError):
+        Configuration(entree="autre").verifier()

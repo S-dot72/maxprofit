@@ -448,3 +448,47 @@ contraires sur 5) s'applique comme à tout moment.
 **L'effet sur les études marquées.** Les ordres pris après 2 pertes portent de
 nouveau leurs marques : le regard du 31/12 en comptera davantage. `/strict`
 garde le bilan des signaux écartés du 25 au 28/12.
+
+### Avenant du 28/12 (suite) : l'englobante pour tous les ordres, au choix
+
+Demandé par l'utilisateur : « Je ne vois pas pourquoi tu ne fais pas le
+nécessaire pour augmenter nos chances de gagner ».
+
+Au rejeu de 85 jours, avec les mêmes filtres (lecture du marché, bougies d'au
+plus 0,7 fois la médiane) :
+
+| Entrée | Gagnés | Ordres par jour (payout de la course) |
+|---|---|---|
+| Dès le signal, englobante après 2 pertes | 55,3 % (3 320 signaux) | 4 à 5 |
+| Englobante M1 pour tous les ordres | 58,9 % (472) | 2 à 3 |
+
+L'écart n'est pas prouvé (z ≈ 1,5).
+
+**La règle.** `/entree_englobante` : tout ordre attend une englobante M1 dans
+les 3 bougies qui suivent le signal, comme en mode strict. `/entree_normale`
+revient. L'effet est immédiat, sans nouveau plan. Réglage de départ : normale,
+car l'englobante divise les ordres par deux et c'est à l'utilisateur d'en
+décider.
+
+**Le jugement, fixé avant tout résultat.** `/bilan` compare les deux entrées
+sur les ordres réels (« Par entrée »). L'englobante est dite gagnante, ou
+perdante, quand son intervalle à 95 % est tout entier d'un côté du seuil de
+rentabilité.
+
+**Faut-il raccourcir l'échéance, puisque l'entrée attend 1 à 3 bougies ?**
+Question de l'utilisateur, 28/12. Non, d'après les 48 englobantes du 20 au
+26/12 dans le sens de la course :
+
+| Échéance | Gagnés |
+|---|---|
+| 5 à 12 min | 52,1 % |
+| 13 à 18 min | 61,1 % |
+| 19 à 25 min | 51,5 % |
+
+Chaque ligne est la moyenne de toutes les minutes de la tranche. L'écart entre
+les deux premières est de 9,0 points ± 3,9. En retirant l'attente des 15 min
+(12, 13 et 14 min), on gagne 53, 58 et 58 %, contre 69 % à 15 min. Le mouvement
+moyen dans le sens du trade grandit jusqu'à 18 min. L'échéance reste à 15 min.
+
+⚠ Une seule semaine, qui a servi à choisir l'englobante sur son résultat à
+15 min : le 69 % est en partie de la chance, 61 % est plus juste.
