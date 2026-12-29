@@ -70,6 +70,16 @@ FILTRES = ("aucun", "qualite")
 TAILLE_BOUGIE_MAX = 1.31
 MOUVEMENT_HEURE_MAX = 0.0
 
+#: Par quoi la course entre (demandé le 28/12 : « fais le nécessaire pour
+#: augmenter nos chances de gagner ») :
+#: - « normale » : dès le signal de zone ; après 2 pertes d'affilée, le mode
+#:   strict attend une englobante M1 ;
+#: - « englobante » : une englobante M1 pour TOUS les ordres. La seule entrée
+#:   qui gagne plus souvent sur les trois périodes rejouées : 58,9 % sur 472
+#:   signaux en 85 jours, contre 55,3 % sur 3 320. ⚠ L'écart n'est pas prouvé,
+#:   et elle laisse passer environ deux fois moins d'ordres.
+ENTREES = ("normale", "englobante")
+
 
 @dataclass
 class Configuration:
@@ -82,6 +92,9 @@ class Configuration:
     pas_max: int = 2
     #: « aucun » ou « qualite » (voir `FILTRES`).
     filtres: str = "aucun"
+    #: « normale » ou « englobante » (voir `ENTREES`). Hors de
+    #: `pilotage.signature` : elle change au signal suivant, sans nouveau plan.
+    entree: str = "normale"
     #: Posés au lancement (`/demarrer`).
     lancee: bool = False
     campagne: str = ""
@@ -121,6 +134,8 @@ class Configuration:
             raise BotError(f"compte inconnu : {self.compte}")
         if self.filtres not in FILTRES:
             raise BotError(f"filtres inconnus : {self.filtres}")
+        if self.entree not in ENTREES:
+            raise BotError(f"entrée inconnue : {self.entree}")
         if not 10 <= self.capital <= 1_000_000:
             raise BotError("Le capital doit être entre 10 $ et 1 000 000 $.")
         if self.mode == "plan":
@@ -312,6 +327,10 @@ class Configuration:
             if brut in ("aucun", "off", "non", "sans"):
                 return replace(self, filtres="aucun")
             raise BotError("Choisissez /filtres qualite ou /filtres aucun.")
+        if reglage == "entree":
+            if brut in ENTREES:
+                return replace(self, entree=brut)
+            raise BotError("Choisissez /entree_englobante ou /entree_normale.")
         raise BotError(f"réglage inconnu : {reglage}")
 
     def erreur(self) -> str | None:
@@ -346,7 +365,8 @@ class Configuration:
                 f"{self.sessions_par_jour} sessions par jour"]
             aide = ("Modifier : /capital 300 · /risque 1/7 · /sessions 6 · "
                     "/pas 3 · /compte demo ou reel · /mode trading")
-        lignes = [self._entete(), *corps, self._ligne_filtres()]
+        lignes = [self._entete(), *corps, self._ligne_filtres(),
+                  self.ligne_entree()]
         if erreur is not None:
             lignes.append(f"⛔ <b>Ce réglage ne peut pas être lancé</b> : "
                           f"{erreur}")
@@ -364,6 +384,14 @@ class Configuration:
                     f"va déjà dans le sens du trade (/filtres aucun pour les "
                     f"couper)")
         return "Filtres de qualité : aucun (/filtres qualite pour les activer)"
+
+    def ligne_entree(self) -> str:
+        if self.entree == "englobante":
+            return ("Entrée : 🕯 <b>seulement sur une englobante M1</b>, 2 ou 3 "
+                    "ordres par jour (/entree_normale pour revenir)")
+        return ("Entrée : <b>normale</b>, dès le signal. Pour gagner plus "
+                "souvent (59 % au rejeu contre 55 %), avec deux fois moins "
+                "d'ordres : /entree_englobante")
 
     def _resume_trading(self) -> list[str]:
         mise = TRADING_MISE_PCT / 100 * self.capital

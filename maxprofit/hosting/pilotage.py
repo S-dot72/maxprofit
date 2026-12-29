@@ -7,6 +7,9 @@ Régler et lancer la course depuis Telegram.
     /capital 250             le capital de départ
     /risque 1/7              N trades gagnants sur M trades
     /sessions 6              sessions par jour (plan)
+    /entree_englobante       tous les ordres attendent une englobante M1 ;
+                             /entree_normale revient. Effet immédiat, sans
+                             nouveau plan
     /demarrer                lance la course sur ce réglage ; reprend le plan
                              arrêté si rien n'a été changé depuis
     /demarrer_nouveau        ouvre un nouveau plan, au jour 1, sur le même
@@ -46,8 +49,8 @@ log = logging.getLogger(__name__)
 
 REGLAGES = ("mode", "compte", "capital", "risque", "sessions", "pas",
             "filtres")
-COMMANDES = ("configuration", "configurer", *REGLAGES, "demarrer", "arreter",
-             "recaler")
+COMMANDES = ("configuration", "configurer", *REGLAGES, "entree", "demarrer",
+             "arreter", "recaler")
 #: Commandes qui ne modifient rien : ouvertes à tout opérateur approuvé.
 LECTURE = ("configuration", "configurer")
 
@@ -61,6 +64,8 @@ GUIDE = (
     "martingale par session)\n"
     "5. /filtres qualite (bougie d'entrée excessive et heure déjà dans le "
     "sens du trade écartées) ou /filtres aucun\n"
+    "6. /entree_englobante (gagne plus souvent, deux fois moins d'ordres) ou "
+    "/entree_normale\n"
     "Chaque changement réaffiche la projection. Quand elle vous convient : "
     "/demarrer.\n\n")
 
@@ -133,6 +138,8 @@ class Pilote:
                         + self._apercu(cfg))
             if commande in REGLAGES:
                 return self._modifier(commande, argument)
+            if commande == "entree":
+                return self._entree(argument)
             if commande == "demarrer":
                 return self._demarrer(argument.strip().lower())
             if commande == "arreter":
@@ -151,6 +158,35 @@ class Pilote:
         nouvelle = cfg.modifiee(reglage, argument)
         self._sauver(nouvelle)
         return "✅ Enregistré.\n\n" + self._apercu(nouvelle)
+
+    def _entree(self, argument: str) -> str:
+        """Par quoi la course entre : appliqué tout de suite, dans le même
+        plan."""
+        cfg = self.charger() or Configuration()
+        if not argument.strip():
+            return cfg.ligne_entree()
+        cfg = cfg.modifiee("entree", argument)
+        self._sauver(cfg)
+        englobante = cfg.entree == "englobante"
+        sup = self._superviseur()
+        if sup is not None:
+            sup.regler_l_entree(englobante)
+        quand = (" C'est actif, dans le même plan."
+                 if sup is not None and sup.tourne() else "")
+        if englobante:
+            return (f"🕯 <b>Entrée sur englobante</b> : plus aucun ordre ne "
+                    f"part sans une englobante M1 dans les 3 bougies après le "
+                    f"signal.{quand}\n"
+                    f"• Au rejeu de 85 jours : 59 % de gagnés sur 472 "
+                    f"signaux, contre 55 % à l'entrée normale. Rien n'est "
+                    f"garanti : /bilan compare les deux sur vos ordres.\n"
+                    f"• Attendez-vous à 2 ou 3 ordres par jour, et à des "
+                    f"demi-journées sans rien.\n"
+                    f"Pour revenir : /entree_normale")
+        return (f"✅ <b>Entrée normale</b> : dès le signal, et sur une "
+                f"englobante M1 après 2 pertes d'affilée.{quand}\n"
+                f"Pour n'entrer que sur une englobante M1 : "
+                f"/entree_englobante")
 
     def _apercu(self, cfg: Configuration) -> str:
         """Le résumé, recalculé sur le solde atteint si un nouveau plan en
@@ -257,7 +293,7 @@ class Pilote:
                     f"{cfg.capital:.2f} $. {sup.relancer()}")
         return (f"▶️ <b>Reprise</b> du plan {cfg.campagne} : jour {etat[0]}, "
                 f"solde {etat[1]:.2f} $. {sup.relancer()}\n"
-                + _nouveau_plan(cfg))
+                f"{cfg.ligne_entree()}\n" + _nouveau_plan(cfg))
 
     def _demarrer(self, argument: str) -> str:
         enregistree = self.charger() or Configuration()

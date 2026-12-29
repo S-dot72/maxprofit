@@ -664,9 +664,9 @@ def test_demarrer_apres_un_arret_reprend_le_meme_plan(pilote):
     reponse = pilote("demarrer")
     assert reponse == (
         f"▶️ <b>Reprise</b> du plan {lancee.campagne} : jour 6, solde "
-        f"262.40 $. La course démarre.\n🆕 Nouveau plan, au jour 1 : "
-        f"/demarrer_nouveau sur le même capital (200.00 $), /capital sur un "
-        f"autre montant")
+        f"262.40 $. La course démarre.\n{lancee.ligne_entree()}\n🆕 Nouveau "
+        f"plan, au jour 1 : /demarrer_nouveau sur le même capital (200.00 $), "
+        f"/capital sur un autre montant")
     assert pilote.charger() == lancee
     assert _attendre(lambda: len(pilote.sup.courses) == 2)
     reprise = pilote.sup.courses[1]
@@ -934,6 +934,39 @@ def test_un_redemarrage_n_applique_pas_le_capital_en_attente(pilote):
     assert pilote.charger().capital == 500, "il attend toujours /demarrer"
 
 
+def test_l_entree_change_dans_la_course_qui_tourne_et_y_reste(pilote):
+    """Tout de suite, dans le même plan ; et encore après un redémarrage du
+    service, une relance ou un nouveau plan."""
+    pilote("demarrer")
+    course = _pas_perdu(pilote.sup)
+    assert not course.entree_englobante
+    assert "C'est actif, dans le même plan" in pilote("entree", "englobante")
+    assert course.entree_englobante and len(pilote.sup.courses) == 1
+    pilote.sup._entree_englobante = None           # le service redémarre
+    assert pilote.sup._fabriquer().entree_englobante
+    time.sleep(1.1)
+    pilote("demarrer", "nouveau maintenant")
+    nouvelle = _campagne_en_route(pilote, pilote.charger().campagne)
+    assert nouvelle.entree_englobante
+    pilote("entree", "normale")
+    assert not nouvelle.entree_englobante
+
+
+def test_l_entree_choisie_pendant_une_relance_n_est_pas_perdue(monter):
+    """La course se construit, avec l'ancien réglage déjà lu."""
+    s = monter(demarrer=False)
+    fabriquer = s._fabriquer
+
+    def lente(alerter):
+        course = fabriquer(alerter)
+        s.regler_l_entree(True)
+        return course
+    s._fabriquer = lente
+    s.demarrer()
+    assert _attendre(lambda: s._course is not None)
+    assert s._course.entree_englobante
+
+
 def test_demarrer_maintenant_n_attend_pas_la_fin_de_la_session(pilote):
     """En mode strict, le pas suivant attend une englobante, parfois des
     heures : le nouveau plan attendait avec lui."""
@@ -1010,6 +1043,8 @@ def test_arreter_pendant_qu_un_nouveau_plan_attend(pilote):
     ("/demarrer_nouveau_confirmer", ("demarrer", "nouveau confirmer")),
     ("/demarrer_reprendre", ("demarrer", "reprendre")),
     ("/capital 250", ("capital", "250")),
+    ("/entree_englobante", ("entree", "englobante")),
+    ("/entree_normale", ("entree", "normale")),
     ("/arreterai", None), ("/reprendre", None)])
 def test_un_seul_mot_suffit(texte, attendu):
     """Telegram ne rend cliquable qu'un mot : toucher « /demarrer reprendre »
@@ -1063,11 +1098,15 @@ def test_aucun_message_ne_propose_une_commande_en_deux_mots():
      "\nentrée sur une englobante M1 (mode strict)"),
     ({"entree_englobante": 1.0}, "suivante",
      "\nentrée sur une englobante M1 (mode strict)"),
-    ({}, "suivante", "\nconfirmation M1 : suivante"), ({}, "0", "")])
+    ({}, "suivante", "\nconfirmation M1 : suivante"), ({}, "0", ""),
+    ({"entree_englobante": 1.0}, "toujours",
+     "\nentrée sur une englobante M1")])
 def test_l_image_dit_par_quoi_l_ordre_est_entre(monter, contexte, reglage,
                                                 attendu):
     c = _course_nue(monter)
     c.confirmation_m1 = reglage
+    if reglage == "toujours":                   # /entree_englobante
+        c.confirmation_m1, c.entree_englobante = "0", True
     envoyees = []
     c._envoyer_image = lambda png, legende: envoyees.append(legende)
     c._bougies_du_signal = [_b(i, 1.1, 1.1001) for i in range(30)]
@@ -1077,6 +1116,7 @@ def test_l_image_dit_par_quoi_l_ordre_est_entre(monter, contexte, reglage,
         contexte)
     (legende,) = envoyees
     assert attendu in legende
+    assert ("mode strict" in legende) is ("mode strict" in attendu)
     assert ("englobante" in legende) is bool(contexte)
     assert ("confirmation M1" in legende) is (
         not contexte and reglage != "0")
