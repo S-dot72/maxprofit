@@ -331,6 +331,7 @@ COMMANDES = [
     ("imitation", "La méthode des traders des vidéos, codée et testée sur toutes les paires ; « essai » (admin)"),
     ("zones", "Nouvelles zones clés (temps passé au prix, zones respectées trois fois), rebond et cassure ; « essai » (admin)"),
     ("indices", "Ce que le passé disait avant nos pertes, l'entrée englobante, et l'échéance (admin)"),
+    ("exporter", "Tout l'historique en fichiers, pour chercher ailleurs une stratégie gagnante (admin)"),
     ("transfert", "Transfert sortant de Neon par consommateur (admin)"),
     ("decision", "Décision de production : critères, volumes, dates"),
     ("aide", "Comment ça marche"),
@@ -610,6 +611,12 @@ réseau, et de ne jamais devenir l'endroit où une règle métier se glisse.
         self._indices_en_cours: asyncio.Task | None = None
         self._indices_avancement: Callable[[], str | None] | None = None
         self._indices_veille: asyncio.Task | None = None
+        #: `argument -> (rapport, fichiers)` : l'historique à emporter (29/12).
+        self._exporter: Callable[[str], Awaitable[tuple[
+            str, list[tuple[bytes, str, str]]]]] | None = None
+        self._exporter_en_cours: asyncio.Task | None = None
+        self._exporter_avancement: Callable[[], str | None] | None = None
+        self._exporter_veille: asyncio.Task | None = None
         #: Les commandes longues en cours : jeton -> (conversation, libellé),
         #: pour dire à l'arrêt du service lesquelles il interrompt.
         self._en_fond: dict[int, tuple[str, str]] = {}
@@ -1061,6 +1068,31 @@ empêcher les autres d'être prévenus : chaque envoi est isolé.
                 self._indices_veille = asyncio.create_task(self._veiller(
                     chat, self._indices_en_cours, self._indices_avancement,
                     "🔎 Indices avant les pertes"))
+        elif texte.startswith("/exporter"):
+            if not role.peut_installer_jeton:
+                await self.client.envoyer(chat, RESERVE_ADMIN, CLAVIER)
+            elif self._exporter is None:
+                await self.client.envoyer(chat, "Indisponible.", CLAVIER)
+            elif (self._exporter_en_cours is not None
+                  and not self._exporter_en_cours.done()):
+                point = (self._exporter_avancement()
+                         if self._exporter_avancement else None)
+                await self.client.envoyer(
+                    chat, "📦 L'export est déjà en cours"
+                    + (f" : {point}." if point else "."), CLAVIER)
+            else:
+                await self.client.envoyer(
+                    chat, "📦 Export lancé : toutes les bougies, sur toutes "
+                    "les bases. Lecture seule, la course continue. Les "
+                    "fichiers arriveront ici ; premier point dans 2 minutes.",
+                    CLAVIER)
+                self._exporter_en_cours = asyncio.create_task(
+                    self._envoyer_en_fond(chat, self._exporter,
+                                          texte[len("/exporter"):].strip(),
+                                          "📦 Export de l'historique"))
+                self._exporter_veille = asyncio.create_task(self._veiller(
+                    chat, self._exporter_en_cours, self._exporter_avancement,
+                    "📦 Export de l'historique"))
         elif texte.startswith("/engulfing1"):
             # Avant /engulfing, dont le préfixe l'avalerait.
             if not role.peut_installer_jeton:

@@ -518,6 +518,10 @@ async def _servir(args) -> int:
                 getattr(_course.get("sup"), "_course", None), argument,
                 [(e.nom, e.url) for e in getattr(rotation, "etats", ())])
             bot._indices_avancement = _indices_avancement
+            bot._exporter = lambda argument: asyncio.to_thread(
+                _exporter, cfg.db, argument,
+                [(e.nom, e.url) for e in getattr(rotation, "etats", ())])
+            bot._exporter_avancement = _exporter_avancement
             bot._verifier = lambda argument: asyncio.to_thread(
                 _verifier, cfg.db,
                 getattr(_course.get("sup"), "_course", None), argument)
@@ -1444,9 +1448,41 @@ def _indices(chemin, course, argument: str = "", declarees=None, environ=None,
 
     En lecture seule, sur toutes les bases qui répondent : les bases neuves
     n'ont que leurs sept derniers jours, le reste est sur les anciennes.
+    `declarees` : voir `_sur_toutes_les_bases`."""
+    from maxprofit.live import indices as ind
+    return _sur_toutes_les_bases(
+        chemin, "🔎", "Indices avant les pertes",
+        lambda bases, illisibles: ind.etude(
+            bases, course, illisibles=illisibles,
+            version=version_deployee.commit()),
+        argument, declarees, environ, ouvrir_url)
+
+
+def _exporter(chemin, argument: str = "", declarees=None, environ=None,
+              ouvrir_url=None) -> tuple[str, list[tuple[bytes, str, str]]]:
+    """`/exporter` : l'historique M1, les payouts et les ordres, en fichiers
+    (`live.export`). En lecture seule, sur toutes les bases qui répondent."""
+    from maxprofit.live import export
+    return _sur_toutes_les_bases(
+        chemin, "📦", "Export de l'historique",
+        lambda bases, illisibles: export.exporter(bases,
+                                                  illisibles=illisibles),
+        argument, declarees, environ, ouvrir_url)
+
+
+def _exporter_avancement() -> str | None:
+    from maxprofit.live import export
+    return export.avancement()
+
+
+def _sur_toutes_les_bases(chemin, pastille: str, libelle: str, faire,
+                          argument: str = "", declarees=None, environ=None,
+                          ouvrir_url=None
+                          ) -> tuple[str, list[tuple[bytes, str, str]]]:
+    """`faire(bases, illisibles)`, toutes les bases ouvertes en LECTURE SEULE.
+
     `declarees` : les (nom, url) relevés au démarrage, avant que le choix de la
     base active ne réécrive `DATABASE_URL` et n'en fasse oublier une."""
-    from maxprofit.live import indices as ind
     from maxprofit.store import pool, postgres
     from maxprofit.store.db import open_read_only
     environ = os.environ if environ is None else environ
@@ -1464,7 +1500,6 @@ def _indices(chemin, course, argument: str = "", declarees=None, environ=None,
             if url not in connues:
                 connues.add(url)
                 a_ouvrir[nom] = functools.partial(ouvrir_url, url)
-    pastille, libelle = "🔎", "Indices avant les pertes"
     with _en_lecture_seule() as ouvrir:
         bases, illisibles = {}, {}
         for nom, fabrique in a_ouvrir.items():
@@ -1479,8 +1514,7 @@ def _indices(chemin, course, argument: str = "", declarees=None, environ=None,
         try:
             if not bases:
                 raise BotError("aucune base ne répond")
-            return ind.etude(bases, course, illisibles=illisibles,
-                             version=version_deployee.commit())
+            return faire(bases, illisibles)
         except Exception as erreur:                      # noqa: BLE001
             return _impossible(pastille, libelle, erreur)
 
